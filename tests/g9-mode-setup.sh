@@ -37,15 +37,29 @@ fresh() {
     mkdir -p "$HOME" "$XDG_CONFIG_HOME/g9-mode" "$LOGS" "$BIN"
     export G9T_IDENTIFIERS="$ROOT/identifiers.txt"
     export G9T_BD_RC=0 G9T_DDC_RC=0
+    unset G9T_CLI_DEAD_AFTER_OPEN
     : > "$G9T_IDENTIFIERS"
     printf '#!/bin/sh\necho Darwin\n' > "$BIN/uname"
     # shellcheck disable=SC2016  # $* must reach the stub unexpanded
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/bd.log"\ncase "$*" in\n  *-identifiers*) [ "$G9T_BD_RC" -eq 0 ] && cat "$G9T_IDENTIFIERS"; exit "$G9T_BD_RC";;\n  *ardware*) exit "$G9T_DDC_RC";;\nesac\nexit 0\n' "$LOGS" > "$BIN/betterdisplaycli"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/bd.log"\n[ -n "${G9T_CLI_DEAD_AFTER_OPEN:-}" ] && [ -e "%s/opened" ] && exit 1\ncase "$*" in\n  *-identifiers*) [ "$G9T_BD_RC" -eq 0 ] && cat "$G9T_IDENTIFIERS"; exit "$G9T_BD_RC";;\n  *ardware*) exit "$G9T_DDC_RC";;\nesac\nexit 0\n' "$LOGS" "$LOGS" > "$BIN/betterdisplaycli"
+    export G9T_DEFAULTS="$ROOT/defaults.txt" G9T_RUNNING_POLLS=0 G9T_WRITE_RC=0
+    export G9T_READ_ERR='The domain/default pair of (pro.betterdisplay.BetterDisplay, key) does not exist'
+    unset G9_QUIT_WAIT G9_CLI_WAIT
+    : > "$G9T_DEFAULTS"
     local s
-    for s in defaults osascript pgrep open sleep; do
+    for s in osascript sleep; do
         # shellcheck disable=SC2016
-        printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/%s.log"\nexit 1\n' "$LOGS" "$s" > "$BIN/$s"
+        printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/%s.log"\nexit 0\n' "$LOGS" "$s" > "$BIN/$s"
     done
+    # open also raises the flag the betterdisplaycli stub checks.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/open.log"\n: > "%s/opened"\nexit 0\n' "$LOGS" "$LOGS" > "$BIN/open"
+    # pgrep: exits 0 (running) for the first $G9T_RUNNING_POLLS calls.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nn=$(cat "%s/pgrep.n" 2>/dev/null || echo 0)\necho $((n + 1)) > "%s/pgrep.n"\n[ "$n" -lt "$G9T_RUNNING_POLLS" ]\n' "$LOGS" "$LOGS" > "$BIN/pgrep"
+    # defaults: reads come from $G9T_DEFAULTS (key=value lines), writes are logged.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nif [ "$1" = write ]; then printf "%%s\\n" "$*" >> "%s/defaults.log"; exit "$G9T_WRITE_RC"; fi\nv=$(grep "^$3=" "$G9T_DEFAULTS" | head -n 1)\nif [ -z "$v" ]; then echo "$G9T_READ_ERR" >&2; exit 1; fi\necho "${v#*=}"\n' "$LOGS" > "$BIN/defaults"
     chmod +x "$BIN"/*
     # No betterdisplaycli on PATH unless a test links it back in.
     export PATH="$BIN:/usr/bin:/bin"
@@ -111,6 +125,75 @@ check "existing display file matches nothing: failed with the names, rc 1 ($RC: 
     bash -c '[[ $1 -eq 1 && $2 == *failed:* && $2 == *LS49AG95* ]]' _ "$RC" "$OUT"
 check "existing display file matches nothing: unchanged" \
     bash -c '[[ "$(cat "$1")" == "Something else" ]]' _ "$(DISPLAY_PATH)"
+
+fresh
+displays '[ { "deviceType" : "DisplayGroup", "name" : "Default Group", "tagID" : "1" }, { "tagID" : "3", "originalName" : "LS49AG95", "deviceType" : "Display", "productName" : "LS49AG95", "name" : "LS49AG95" } ]'
+printf 'Default Group' > "$(DISPLAY_PATH)"
+run setup
+check "display file names a DisplayGroup: failed, rc 1 ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 1 && $2 == *failed:* ]]' _ "$RC" "$OUT"
+
+fresh
+displays '{ "tagID" : "3", "originalName" : "LS49AG95", "deviceType" : "Display", "productName" : "LS49AG95", "name" : "G9\Left" }'
+printf 'G9\\Left' > "$(DISPLAY_PATH)"
+printf 'allowCombinedBrightness@Display:3=0\nallowSoftwareAdjustments@Display:3=0\n' > "$G9T_DEFAULTS"
+run setup
+check "display name with a backslash is found ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 0 && $2 == *ok:* && $2 != *failed:* ]]' _ "$RC" "$OUT"
+
+echo "setup: BetterDisplay settings"
+D=pro.betterdisplay.BetterDisplay
+settings_fixture() { displays "[ $GROUP , $G9 ]"; printf 'LS49AG95' > "$(DISPLAY_PATH)"; }
+fresh; settings_fixture
+printf 'allowCombinedBrightness@Display:3=0\nallowSoftwareAdjustments@Display:3=false\n' > "$G9T_DEFAULTS"
+run setup
+check "settings already off: ok:, rc 0 ($RC: $OUT)" bash -c '[[ $1 -eq 0 && $2 == *"ok:"*Combined* ]]' _ "$RC" "$OUT"
+check "settings already off: nothing quit, launched or written" \
+    bash -c 'for s in osascript open defaults; do [[ ! -s "$1/$s.log" ]] || exit 1; done' _ "$LOGS"
+
+fresh; settings_fixture
+printf 'allowCombinedBrightness@Display:3=1\nallowSoftwareAdjustments@Display:3=0\n' > "$G9T_DEFAULTS"
+run setup
+check "combined on: quits BetterDisplay" has "$(cat "$LOGS/osascript.log" 2>/dev/null)" 'quit app "BetterDisplay"'
+check "combined on: writes both keys in order" \
+    [ "$(cat "$LOGS/defaults.log" 2>/dev/null)" == "write $D allowCombinedBrightness@Display:3 -bool false
+write $D allowSoftwareAdjustments@Display:3 -bool false" ]
+check "combined on: relaunches" has "$(cat "$LOGS/open.log" 2>/dev/null)" "-a BetterDisplay"
+check "combined on: fixed:, rc 0 ($RC: $OUT)" bash -c '[[ $1 -eq 0 && $2 == *fixed:* ]]' _ "$RC" "$OUT"
+
+fresh; settings_fixture
+run setup
+check "never set: treated as on, written, fixed: ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 0 && $2 == *fixed:* && -s "$3/defaults.log" ]]' _ "$RC" "$OUT" "$LOGS"
+
+fresh; displays "[ $GROUP , { \"tagID\" : \"7\", \"originalName\" : \"LS49AG95\", \"deviceType\" : \"Display\", \"productName\" : \"LS49AG95\", \"name\" : \"LS49AG95\" }, { \"tagID\" : \"3\", \"deviceType\" : \"Display\", \"productName\" : \"DELL\", \"name\" : \"Dell\" } ]"
+printf 'LS49AG95' > "$(DISPLAY_PATH)"
+run setup
+check "tag of the named display: keys end @Display:7" \
+    bash -c '[[ "$(cat "$1/defaults.log")" == *"allowCombinedBrightness@Display:7 "* && "$(cat "$1/defaults.log")" != *"Display:3"* ]]' _ "$LOGS"
+
+fresh; settings_fixture; G9T_READ_ERR='boom'
+run setup
+check "defaults read fails otherwise: failed:, rc 1 ($RC: $OUT)" bash -c '[[ $1 -eq 1 && $2 == *failed:* ]]' _ "$RC" "$OUT"
+check "defaults read fails otherwise: nothing quit or written" \
+    bash -c 'for s in osascript open defaults; do [[ ! -s "$1/$s.log" ]] || exit 1; done' _ "$LOGS"
+
+fresh; settings_fixture; G9T_WRITE_RC=1
+run setup
+check "write fails: failed: naming the key, rc 1 ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 1 && $2 == *failed:*allowCombinedBrightness* ]]' _ "$RC" "$OUT"
+check "write fails: BetterDisplay is relaunched" has "$(cat "$LOGS/open.log" 2>/dev/null)" "-a BetterDisplay"
+
+fresh; settings_fixture; G9T_RUNNING_POLLS=99 G9_QUIT_WAIT=2
+export G9T_RUNNING_POLLS G9_QUIT_WAIT
+run setup
+check "quit times out: failed:, rc 1 ($RC: $OUT)" bash -c '[[ $1 -eq 1 && $2 == *failed:* ]]' _ "$RC" "$OUT"
+check "quit times out: no write, no open" bash -c '[[ ! -s "$1/defaults.log" && ! -s "$1/open.log" ]]' _ "$LOGS"
+
+fresh; settings_fixture; G9T_CLI_DEAD_AFTER_OPEN=1 G9_CLI_WAIT=2
+export G9T_CLI_DEAD_AFTER_OPEN G9_CLI_WAIT
+run setup
+check "relaunch never answers: failed:, rc 1 ($RC: $OUT)" bash -c '[[ $1 -eq 1 && $2 == *failed:* ]]' _ "$RC" "$OUT"
 
 echo "modes: reserved name"
 fresh

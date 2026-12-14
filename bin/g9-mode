@@ -292,7 +292,7 @@ displays_tsv() {
 tag_for() {
     local ids
     ids="$("$CLI" get -identifiers)" || return 1
-    printf '%s\n' "$ids" | displays_tsv | awk -F'\t' -v n="$1" '$2 == n && $3 != "" { print $3; found = 1; exit } END { exit !found }'
+    printf '%s\n' "$ids" | displays_tsv | N="$1" awk -F'\t' '$2 == ENVIRON["N"] && $3 != "" { print $3; found = 1; exit } END { exit !found }'
 }
 
 SETUP_FAILED=0
@@ -318,6 +318,38 @@ setup_finish() {
     exit "$SETUP_FAILED"
 }
 
+BD_DOMAIN="pro.betterdisplay.BetterDisplay"
+
+# bd_setting <key> <tag>: print off, on, unset or unknown for one per-display
+# BetterDisplay preference. 0 and false are off; a missing key is unset; any
+# other failure of defaults is unknown.
+bd_setting() {
+    local out
+    if out="$(defaults read "$BD_DOMAIN" "$1@Display:$2" 2>&1)"; then
+        case "$out" in 0|false) echo off ;; *) echo on ;; esac
+    elif [[ "$out" == *"does not exist"* ]]; then
+        echo unset
+    else
+        echo unknown
+    fi
+}
+
+# wait_cli: poll until BetterDisplay's CLI answers, up to G9_CLI_WAIT seconds.
+wait_cli() {
+    local i
+    for (( i = 0; i < ${G9_CLI_WAIT:-15}; i++ )); do
+        "$CLI" get -identifiers >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    return 1
+}
+
+# relaunch_bd: start BetterDisplay again and wait for its CLI.
+relaunch_bd() {
+    open -a BetterDisplay >/dev/null 2>&1
+    wait_cli
+}
+
 # display_names <identifiers>: the names of the Display entries, for messages.
 display_names() {
     printf '%s\n' "$1" | displays_tsv | awk -F'\t' '
@@ -328,7 +360,8 @@ display_names() {
 # setup_cmd: the first-run checks. Each step prints one line; the first
 # failed: stops the run.
 setup_cmd() {
-    local ids names current matches count
+    local ids names current matches count tag key st gone i
+    local -a need=()
     [[ "$(uname -s)" == "Darwin" ]] || die "macOS only"
 
     # 1. BetterDisplay's CLI.
@@ -346,7 +379,7 @@ setup_cmd() {
     current=""
     [[ -r "$DISPLAY_FILE" ]] && IFS= read -r current < "$DISPLAY_FILE"
     if [[ -n "$current" ]]; then
-        if printf '%s\n' "$ids" | displays_tsv | awk -F'\t' -v n="$current" '$2 == n { found = 1 } END { exit !found }'; then
+        if printf '%s\n' "$ids" | displays_tsv | N="$current" awk -F'\t' '$1 == "Display" && $2 == ENVIRON["N"] { found = 1 } END { exit !found }'; then
             say ok: "$DISPLAY_FILE names the display '$current'"
         else
             say failed: "the name in $DISPLAY_FILE ('$current') matches no display; BetterDisplay shows: $names"
@@ -360,11 +393,55 @@ setup_cmd() {
             mkdir -p "$CONFIG_DIR" && printf '%s\n' "$matches" > "$DISPLAY_FILE" \
                 || { say failed: "could not write $DISPLAY_FILE"; setup_finish; }
             say fixed: "wrote $DISPLAY_FILE: '$matches'"
+            current="$matches"
         elif (( count == 0 )); then
             say failed: "no Neo G9 (LS49AG95) found; BetterDisplay shows: $names. Put the G9's name in $DISPLAY_FILE"
             setup_finish
         else
             say failed: "several displays matched the Neo G9 (LS49AG95): $names. Put the right one's name in $DISPLAY_FILE"
+            setup_finish
+        fi
+    fi
+
+    # 3. BetterDisplay's Combined brightness and software adjustments, which
+    # would otherwise act on top of the monitor's own brightness.
+    if ! tag="$(tag_for "$current")"; then
+        say failed: "no tag ID for '$current' in BetterDisplay's identifiers"
+        setup_finish
+    fi
+    for key in allowCombinedBrightness allowSoftwareAdjustments; do
+        st="$(bd_setting "$key" "$tag")"
+        case "$st" in
+            off) say ok: "$key is off" ;;
+            on|unset) need+=("$key") ;;
+            *)
+                say failed: "could not read $key (defaults read failed); nothing was changed"
+                setup_finish
+                ;;
+        esac
+    done
+    if (( ${#need[@]} )); then
+        osascript -e 'quit app "BetterDisplay"' >/dev/null 2>&1
+        gone=0
+        for (( i = 0; i < ${G9_QUIT_WAIT:-10}; i++ )); do
+            if ! pgrep -x BetterDisplay >/dev/null 2>&1; then gone=1; break; fi
+            sleep 1
+        done
+        if (( ! gone )); then
+            say failed: "BetterDisplay did not quit; quit it by hand and run setup again"
+            setup_finish
+        fi
+        for key in allowCombinedBrightness allowSoftwareAdjustments; do
+            if ! defaults write "$BD_DOMAIN" "$key@Display:$tag" -bool false; then
+                relaunch_bd
+                say failed: "could not write $key"
+                setup_finish
+            fi
+        done
+        if relaunch_bd; then
+            say fixed: "${need[*]} turned off (BetterDisplay restarted)"
+        else
+            say failed: "BetterDisplay was restarted but its CLI does not answer; check Settings → Integration"
             setup_finish
         fi
     fi
