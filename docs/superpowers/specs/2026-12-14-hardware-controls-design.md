@@ -23,7 +23,7 @@ The existing settings are unchanged except that `rgb` now goes through BetterDis
 | `contrast` | 0–100 | `-hardwareContrast=N%` |
 | `rgb` | three of 0–100 | `-redHardwareGain=R%`, `-greenHardwareGain=G%`, `-blueHardwareGain=B%` |
 | `black_level` | three of 0–100 | `-redHardwareBlackLevel=R%`, `-greenHardwareBlackLevel=G%`, `-blueHardwareBlackLevel=B%` |
-| `volume` | 0–100 | BetterDisplay's hardware volume. The exact CLI form is confirmed on the monitor before the build |
+| `volume` | 0–100 | `-volume=N%`; checked on the monitor on 2026-12-14: 30% read back as 0.3, DDC 0x62 = 30 |
 | `local_dimming` | off/auto/low/high | raw `-ddc -vcp=0xE7` (unchanged) |
 
 Order of the monitor writes: RGB gains, black levels, contrast, brightness, volume, Local Dimming. Every write is tried, and a failure is listed in the single "set … by hand" message, as before. The summary names each value, for example `contrast 50, black level 50/50/50, volume 20`.

@@ -14,16 +14,20 @@
 #              refresh = 120        refresh rate in Hz (24-240)
 #              profile = X.icc      ICC profile: a name in ~/Library/ColorSync/
 #                                   Profiles or an absolute path (not with hdr = on)
-#              rgb = R G B          monitor RGB gains, 0-100 each (DDC 0x16/0x18/0x1A)
-#              brightness = N       monitor backlight, 0-100 (BetterDisplay
-#                                   hardware brightness, so its slider follows)
+#              rgb = R G B          monitor RGB gains, 0-100 each
+#              black_level = R G B  monitor RGB black levels, 0-100 each
+#              contrast = N         monitor contrast, 0-100
+#              brightness = N       monitor backlight, 0-100
+#              volume = N           monitor (headphone) volume, 0-100
 #              local_dimming = off|auto|low|high   needs the firmware patch in
 #                                   firmware/ (VCP 0xE7)
-#            A key left out is not touched. The file is parsed, never sourced,
+#            The monitor settings go through BetterDisplay's hardware (DDC)
+#            controls, so its sliders follow. A key left out is not touched. The file is parsed, never sourced,
 #            and validated as a whole before anything is changed.
 #
 # A mode applies, in order: HDR and refresh, a settle pause if it sets HDR, the
-# profile, then the monitor writes (RGB, brightness, Local Dimming). If a
+# profile, then the monitor writes (RGB gains, black levels, contrast,
+# brightness, volume, Local Dimming). If a
 # monitor write fails, the mode still succeeds and says what to set by hand.
 #
 # Stock G9 firmware answers DDC only on HDMI; over DisplayPort the monitor needs
@@ -43,7 +47,7 @@ CONFIG="$CONFIG_DIR/config"
 # Pause after an HDR change: macOS reselects the profile when HDR changes, so a
 # profile applied in the same request can be overwritten. Overridable for tests.
 SETTLE="${G9_SETTLE:-2}"
-KNOWN_KEYS="key, hdr, refresh, profile, rgb, brightness, local_dimming"
+KNOWN_KEYS="key, hdr, refresh, profile, rgb, black_level, contrast, brightness, volume, local_dimming"
 
 die() { printf 'g9-mode: %s\n' "$*" >&2; exit 1; }
 
@@ -53,7 +57,7 @@ level() { [[ "$1" =~ ^[0-9]{1,3}$ ]] && (( 10#$1 <= 100 )); }
 # Modes, as parallel arrays indexed by mode (bash 3.2 has no associative
 # arrays). An unset key is an empty string.
 MODE_NAME=() MODE_KEY=() MODE_HDR=() MODE_REFRESH=() MODE_PROFILE=()
-MODE_RGB=() MODE_BRIGHT=() MODE_LD=()
+MODE_RGB=() MODE_BLACK=() MODE_CONTRAST=() MODE_BRIGHT=() MODE_VOL=() MODE_LD=()
 
 # load_modes: read and validate the whole of $CONFIG, or die naming the line.
 load_modes() {
@@ -78,7 +82,8 @@ load_modes() {
             done
             i=$((i + 1))
             MODE_NAME[i]="$key" MODE_KEY[i]="" MODE_HDR[i]="" MODE_REFRESH[i]=""
-            MODE_PROFILE[i]="" MODE_RGB[i]="" MODE_BRIGHT[i]="" MODE_LD[i]=""
+            MODE_PROFILE[i]="" MODE_RGB[i]="" MODE_BLACK[i]="" MODE_CONTRAST[i]=""
+            MODE_BRIGHT[i]="" MODE_VOL[i]="" MODE_LD[i]=""
             seen=" "
             continue
         fi
@@ -116,16 +121,21 @@ load_modes() {
                 fi
                 MODE_PROFILE[i]="$value"
                 ;;
-            rgb)
+            rgb|black_level)
                 read -r -a rgb <<< "$value"
                 if [[ ${#rgb[@]} -ne 3 ]] || ! level "${rgb[0]}" || ! level "${rgb[1]}" || ! level "${rgb[2]}"; then
-                    die "$where: rgb must be three numbers from 0 to 100, like 'rgb = 50 50 50'"
+                    die "$where: $key must be three numbers from 0 to 100, like '$key = 50 50 50'"
                 fi
-                MODE_RGB[i]="$((10#${rgb[0]})) $((10#${rgb[1]})) $((10#${rgb[2]}))"
+                value="$((10#${rgb[0]})) $((10#${rgb[1]})) $((10#${rgb[2]}))"
+                if [[ "$key" == rgb ]]; then MODE_RGB[i]="$value"; else MODE_BLACK[i]="$value"; fi
                 ;;
-            brightness)
-                level "$value" || die "$where: brightness must be a number from 0 to 100"
-                MODE_BRIGHT[i]="$((10#$value))"
+            contrast|brightness|volume)
+                level "$value" || die "$where: $key must be a number from 0 to 100"
+                case "$key" in
+                    contrast) MODE_CONTRAST[i]="$((10#$value))" ;;
+                    brightness) MODE_BRIGHT[i]="$((10#$value))" ;;
+                    volume) MODE_VOL[i]="$((10#$value))" ;;
+                esac
                 ;;
             local_dimming)
                 case "$value" in
@@ -163,7 +173,10 @@ mode_summary() {
     [[ -n "${MODE_REFRESH[i]}" ]] && parts+=("${MODE_REFRESH[i]}Hz")
     [[ -n "${MODE_PROFILE[i]}" ]] && parts+=("${MODE_PROFILE[i]##*/}")
     if [[ -n "${MODE_RGB[i]}" ]]; then r="${MODE_RGB[i]}"; parts+=("RGB ${r// //}"); fi
+    if [[ -n "${MODE_BLACK[i]}" ]]; then r="${MODE_BLACK[i]}"; parts+=("black level ${r// //}"); fi
+    [[ -n "${MODE_CONTRAST[i]}" ]] && parts+=("contrast ${MODE_CONTRAST[i]}")
     [[ -n "${MODE_BRIGHT[i]}" ]] && parts+=("brightness ${MODE_BRIGHT[i]}")
+    [[ -n "${MODE_VOL[i]}" ]] && parts+=("volume ${MODE_VOL[i]}")
     [[ -n "${MODE_LD[i]}" ]] && parts+=("Local Dimming $(ld_label "${MODE_LD[i]}")")
     if (( ${#parts[@]} == 0 )); then printf 'nothing to set'; return; fi
     s="${parts[0]}"
@@ -264,13 +277,27 @@ apply_mode() {
     if [[ -n "${MODE_RGB[i]}" ]]; then
         local rgb_ok=1
         read -r r g b <<< "${MODE_RGB[i]}"
-        bd set -ddc -vcp=0x16 "-value=$r" || rgb_ok=0
-        bd set -ddc -vcp=0x18 "-value=$g" || rgb_ok=0
-        bd set -ddc -vcp=0x1A "-value=$b" || rgb_ok=0
+        bd set "-redHardwareGain=$r%" || rgb_ok=0
+        bd set "-greenHardwareGain=$g%" || rgb_ok=0
+        bd set "-blueHardwareGain=$b%" || rgb_ok=0
         (( rgb_ok )) || { ok=0; hand+=("RGB $r/$g/$b"); }
+    fi
+    if [[ -n "${MODE_BLACK[i]}" ]]; then
+        local black_ok=1
+        read -r r g b <<< "${MODE_BLACK[i]}"
+        bd set "-redHardwareBlackLevel=$r%" || black_ok=0
+        bd set "-greenHardwareBlackLevel=$g%" || black_ok=0
+        bd set "-blueHardwareBlackLevel=$b%" || black_ok=0
+        (( black_ok )) || { ok=0; hand+=("Black level $r/$g/$b"); }
+    fi
+    if [[ -n "${MODE_CONTRAST[i]}" ]]; then
+        bd set "-hardwareContrast=${MODE_CONTRAST[i]}%" || { ok=0; hand+=("Contrast ${MODE_CONTRAST[i]}"); }
     fi
     if [[ -n "${MODE_BRIGHT[i]}" ]]; then
         bd set "-hardwareBrightness=${MODE_BRIGHT[i]}%" || { ok=0; hand+=("Brightness ${MODE_BRIGHT[i]}"); }
+    fi
+    if [[ -n "${MODE_VOL[i]}" ]]; then
+        bd set "-volume=${MODE_VOL[i]}%" || { ok=0; hand+=("Volume ${MODE_VOL[i]}"); }
     fi
     if [[ -n "${MODE_LD[i]}" ]]; then
         case "${MODE_LD[i]}" in off) ld=0 ;; auto) ld=1 ;; low) ld=2 ;; high) ld=3 ;; esac
@@ -295,11 +322,17 @@ hdr="$(bd get -hdr)" || die "could not read HDR $hint"
 rate="$(bd get -refreshRate)" || die "could not read the refresh rate $hint"
 profile="$(bd get -colorProfileURL)" || die "could not read the colour profile $hint"
 # The monitor values are optional: without DDC (for example over DisplayPort on
-# stock firmware) the reads fail.
-if brightness="$(bd get -ddc -vcp=0x10)" && red="$(bd get -ddc -vcp=0x16)" \
-    && green="$(bd get -ddc -vcp=0x18)" && blue="$(bd get -ddc -vcp=0x1A)"; then
-    rgb_now="$red/$green/$blue"
+# stock firmware) the reads fail. BetterDisplay reports fractions (0.35); show
+# them on the monitor's 0-100 scale.
+pct() { awk -v v="$1" 'BEGIN { if (v ~ /^[0-9.]+$/) printf "%d", v * 100 + 0.5; else printf "%s", v }'; }
+# hw <param>: read one hardware control as 0-100, or fail.
+hw() { local v; v="$(bd get "-$1")" || return 1; pct "$v"; }
+if brightness="$(hw hardwareBrightness)" && contrast="$(hw hardwareContrast)" \
+    && red="$(hw redHardwareGain)" && green="$(hw greenHardwareGain)" && blue="$(hw blueHardwareGain)" \
+    && bred="$(hw redHardwareBlackLevel)" && bgreen="$(hw greenHardwareBlackLevel)" && bblue="$(hw blueHardwareBlackLevel)"; then
+    rgb_now="$red/$green/$blue" black_now="$bred/$bgreen/$bblue"
 else
-    brightness="unavailable (no DDC)" rgb_now="unavailable (no DDC)"
+    brightness="unavailable (no DDC)" contrast="$brightness" rgb_now="$brightness" black_now="$brightness"
 fi
-printf 'HDR: %s\nRefresh: %s\nProfile: %s\nBrightness: %s\nRGB: %s\n' "$hdr" "$rate" "$profile" "$brightness" "$rgb_now"
+printf 'HDR: %s\nRefresh: %s\nProfile: %s\nBrightness: %s\nContrast: %s\nRGB: %s\nBlack level: %s\n' \
+    "$hdr" "$rate" "$profile" "$brightness" "$contrast" "$rgb_now" "$black_now"

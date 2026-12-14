@@ -47,7 +47,7 @@ setup() {
     : > "$LOG"
     printf '#!/bin/sh\necho %s\n' "$os" > "$BIN/uname"
     # shellcheck disable=SC2016  # $* must reach the stub unexpanded
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*-hardwareBrightness*) exit %s;; esac\nexit %s\n' "$LOG" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
     rm -f "$ROOT/sleep.log"
     printf '#!/bin/sh\necho "$*" >> "%s"\n' "$ROOT/sleep.log" > "$BIN/sleep"
     chmod +x "$BIN/uname" "$BIN/betterdisplaycli" "$BIN/sleep"
@@ -148,6 +148,10 @@ rejects "profile .." "profile" "[a]" "profile = .."
 rejects "profile ." "profile" "[a]" "profile = ."
 rejects "a profile together with hdr = on" "hdr" "[play]" "hdr = on" "profile = X.icc"
 rejects "a line without =" "line 2" "[a]" "brightness"
+rejects "contrast above 100" "contrast" "[a]" "contrast = 101"
+rejects "black_level with two values" "black_level" "[a]" "black_level = 50 50"
+rejects "black_level above 100" "black_level" "[a]" "black_level = 50 50 101"
+rejects "volume above 100" "volume" "[a]" "volume = 101"
 rejects "a setting repeated in one mode" "set twice" "[a]" "brightness = 20" "brightness = 30"
 rejects "a second key line in one mode" "set twice" "[a]" "key = P" "key = Q"
 setup; printf '[a]\nbrightness = 2\t4\n' > "$XDG_CONFIG_HOME/g9-mode/config"
@@ -168,9 +172,9 @@ check "photo exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "photo: HDR off at 120 Hz, the profile, RGB, brightness, Local Dimming Off" \
     "set -name=$D -hdr=off -refreshRate=120Hz" \
     "set -name=$D -colorProfileURL=file://$PROF/G9-Photo.icc -protectSDRProfile=on" \
-    "set -name=$D -ddc -vcp=0x16 -value=43" \
-    "set -name=$D -ddc -vcp=0x18 -value=46" \
-    "set -name=$D -ddc -vcp=0x1A -value=50" \
+    "set -name=$D -redHardwareGain=43%" \
+    "set -name=$D -greenHardwareGain=46%" \
+    "set -name=$D -blueHardwareGain=50%" \
     "set -name=$D -hardwareBrightness=24%" \
     "set -name=$D -ddc -vcp=0xE7 -value=0"
 check "photo names the mode and what it set ($OUT)" has "$OUT" "photo: HDR off, 120Hz, G9-Photo.icc, RGB 43/46/50, brightness 24, Local Dimming Off."
@@ -183,9 +187,9 @@ check "work exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "work: its own profile, RGB and brightness" \
     "set -name=$D -hdr=off -refreshRate=120Hz" \
     "set -name=$D -colorProfileURL=file://$PROF/G9-Work.icc -protectSDRProfile=on" \
-    "set -name=$D -ddc -vcp=0x16 -value=42" \
-    "set -name=$D -ddc -vcp=0x18 -value=46" \
-    "set -name=$D -ddc -vcp=0x1A -value=50" \
+    "set -name=$D -redHardwareGain=42%" \
+    "set -name=$D -greenHardwareGain=46%" \
+    "set -name=$D -blueHardwareGain=50%" \
     "set -name=$D -hardwareBrightness=35%" \
     "set -name=$D -ddc -vcp=0xE7 -value=0"
 
@@ -278,6 +282,34 @@ run utf
 expect_log "a non-ASCII profile name is encoded as UTF-8 bytes" \
     "set -name=$D -colorProfileURL=file://$PROF/%C3%89cran%20%C3%A9.icc -protectSDRProfile=on"
 
+setup; config "[full]" "rgb = 40 41 42" "black_level = 50 51 52" "contrast = 55" "brightness = 30" "volume = 20" "local_dimming = low"
+run full
+check "every monitor setting applies (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+expect_log "monitor settings go through BetterDisplay, in the fixed order" \
+    "set -name=$D -redHardwareGain=40%" \
+    "set -name=$D -greenHardwareGain=41%" \
+    "set -name=$D -blueHardwareGain=42%" \
+    "set -name=$D -redHardwareBlackLevel=50%" \
+    "set -name=$D -greenHardwareBlackLevel=51%" \
+    "set -name=$D -blueHardwareBlackLevel=52%" \
+    "set -name=$D -hardwareContrast=55%" \
+    "set -name=$D -hardwareBrightness=30%" \
+    "set -name=$D -volume=20%" \
+    "set -name=$D -ddc -vcp=0xE7 -value=2"
+check "the summary names every value ($OUT)" has "$OUT" "full: RGB 40/41/42, black level 50/51/52, contrast 55, brightness 30, volume 20, Local Dimming Low."
+
+setup Darwin 0 4; config "[full]" "black_level = 50 50 50" "contrast = 55" "volume = 20"
+run full
+check "failed new writes are all reported by hand ($OUT)" has "$OUT" "set Black level 50/50/50, Contrast 55 and Volume 20 by hand"
+
+setup
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *Brightness*) echo 0.35;; *Contrast*) echo 0.5;; *redHardwareGain*) echo 0.42;; *greenHardwareGain*) echo 0.46;; *blueHardwareGain*) echo 0.5;; *BlackLevel*) echo 0.5;; *) echo x;; esac\n' "$LOG" > "$BIN/betterdisplaycli"
+run status
+check "status converts BetterDisplay fractions to 0-100 ($OUT)" has "$OUT" "Brightness: 35"
+check "status shows contrast ($OUT)" has "$OUT" "Contrast: 50"
+check "status shows the RGB gains ($OUT)" has "$OUT" "RGB: 42/46/50"
+check "status shows the black levels ($OUT)" has "$OUT" "Black level: 50/50/50"
+
 echo "failures"
 setup Darwin 0 4; profile G9-Photo.icc
 run photo
@@ -285,9 +317,9 @@ check "failed monitor writes do not fail the mode (rc=$RC: $OUT)" [ "$RC" -eq 0 
 expect_log "failed monitor writes: every write is still tried" \
     "set -name=$D -hdr=off -refreshRate=120Hz" \
     "set -name=$D -colorProfileURL=file://$PROF/G9-Photo.icc -protectSDRProfile=on" \
-    "set -name=$D -ddc -vcp=0x16 -value=43" \
-    "set -name=$D -ddc -vcp=0x18 -value=46" \
-    "set -name=$D -ddc -vcp=0x1A -value=50" \
+    "set -name=$D -redHardwareGain=43%" \
+    "set -name=$D -greenHardwareGain=46%" \
+    "set -name=$D -blueHardwareGain=50%" \
     "set -name=$D -hardwareBrightness=24%" \
     "set -name=$D -ddc -vcp=0xE7 -value=0"
 check "failed monitor writes say what to set by hand ($OUT)" has "$OUT" "set RGB 43/46/50, Brightness 24 and Local Dimming Off by hand"
@@ -335,17 +367,23 @@ expect_log "status only reads, brightness last" \
     "get -name=$D -hdr" \
     "get -name=$D -refreshRate" \
     "get -name=$D -colorProfileURL" \
-    "get -name=$D -ddc -vcp=0x10" \
-    "get -name=$D -ddc -vcp=0x16" \
-    "get -name=$D -ddc -vcp=0x18" \
-    "get -name=$D -ddc -vcp=0x1A"
+    "get -name=$D -hardwareBrightness" \
+    "get -name=$D -hardwareContrast" \
+    "get -name=$D -redHardwareGain" \
+    "get -name=$D -greenHardwareGain" \
+    "get -name=$D -blueHardwareGain" \
+    "get -name=$D -redHardwareBlackLevel" \
+    "get -name=$D -greenHardwareBlackLevel" \
+    "get -name=$D -blueHardwareBlackLevel"
 check "status prints a Brightness line ($OUT)" has "$OUT" "Brightness:"
 check "status prints an RGB line ($OUT)" has "$OUT" "RGB:"
+check "status prints a Contrast line ($OUT)" has "$OUT" "Contrast:"
+check "status prints a Black level line ($OUT)" has "$OUT" "Black level:"
 
 setup; config "[broken" "garbage" "rgb = 1"
 run status
 check "status ignores a broken config (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
-check "status still reads everything with a broken config" [ "$(wc -l < "$LOG")" -eq 7 ]
+check "status still reads everything with a broken config" [ "$(wc -l < "$LOG")" -eq 11 ]
 
 setup Darwin 0 4
 run status

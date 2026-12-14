@@ -51,11 +51,14 @@ betterdisplaycli get -identifiers
 | `hdr` | `on`, `off` | macOS HDR for the display |
 | `refresh` | 24–240 | refresh rate in Hz |
 | `profile` | a file name in `~/Library/ColorSync/Profiles`, or an absolute path | ICC profile; not with `hdr = on`, because macOS ignores profiles in HDR |
-| `rgb` | three numbers, 0–100 | monitor RGB gains (DDC) |
+| `rgb` | three numbers, 0–100 | monitor RGB gains |
+| `black_level` | three numbers, 0–100 | monitor RGB black levels |
+| `contrast` | 0–100 | monitor contrast |
 | `brightness` | 0–100 | monitor backlight, through BetterDisplay's hardware brightness, so its slider and your brightness keys start from it |
+| `volume` | 0–100 | monitor volume (the headphone output) |
 | `local_dimming` | `off`, `auto`, `low`, `high` | needs the [`firmware/`](firmware/README.md) patch |
 
-A setting you leave out is not touched. Blank lines and lines starting with `#` are ignored. The whole file is checked before anything changes, and a mistake is an error that names the line.
+The monitor settings go through BetterDisplay's hardware controls, so its sliders show what the mode set. A setting you leave out is not touched. Blank lines and lines starting with `#` are ignored. The whole file is checked before anything changes, and a mistake is an error that names the line.
 
 ```ini
 [photo]
@@ -102,7 +105,7 @@ Write those values into the mode's `brightness` and `rgb`.
 
 - Press ctrl+alt+cmd plus a mode's `key`, or run `g9-mode <mode>`. Each shows a one-line result. If a monitor write fails, the mode still applies HDR, refresh rate and profile, and says what to set by hand in the OSD.
 - `g9-mode list` prints the modes, their keys and what each sets.
-- `g9-mode status` prints HDR, refresh rate, colour profile, and (when DDC works) brightness and RGB. It doesn't read the config, so it works even when the config has a mistake.
+- `g9-mode status` prints HDR, refresh rate, colour profile, and (when DDC works) brightness, contrast, RGB gains and black levels. It doesn't read the config, so it works even when the config has a mistake.
 - After editing the config, reload the Hammerspoon config so the hotkeys follow.
 
 ## Tests
