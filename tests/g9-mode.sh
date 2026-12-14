@@ -47,7 +47,15 @@ setup() {
     : > "$LOG"
     printf '#!/bin/sh\necho %s\n' "$os" > "$BIN/uname"
     # shellcheck disable=SC2016  # $* must reach the stub unexpanded
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
+    # defaults reads $G9T_DEFAULTS (key=value lines); the display has tag 3 and
+    # both BetterDisplay brightness settings off unless a case says otherwise.
+    export G9T_DEFAULTS="$ROOT/defaults.txt" G9T_IDENTIFIERS="$ROOT/identifiers.txt"
+    export G9T_READ_ERR='The domain/default pair of (pro.betterdisplay.BetterDisplay, key) does not exist'
+    ids_ok; defaults_both off
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nv=$(grep "^$3=" "$G9T_DEFAULTS" | head -n 1)\nif [ -z "$v" ]; then echo "$G9T_READ_ERR" >&2; exit 1; fi\necho "${v#*=}"\n' > "$BIN/defaults"
+    chmod +x "$BIN/defaults"
     rm -f "$ROOT/sleep.log"
     printf '#!/bin/sh\necho "$*" >> "%s"\n' "$ROOT/sleep.log" > "$BIN/sleep"
     chmod +x "$BIN/uname" "$BIN/betterdisplaycli" "$BIN/sleep"
@@ -55,6 +63,9 @@ setup() {
     export G9_SETTLE=0
 }
 
+ids_ok() { printf '{ "name" : "%s", "deviceType" : "Display", "tagID" : "3" }\n' "$D" > "$G9T_IDENTIFIERS"; }
+# defaults_both <value>: both BetterDisplay settings for tag 3 (0 = off, 1 = on).
+defaults_both() { printf 'allowCombinedBrightness@Display:3=%s\nallowSoftwareAdjustments@Display:3=%s\n' "$([[ $1 == on ]] && echo 1 || echo 0)" "$([[ $1 == on ]] && echo 1 || echo 0)" > "$G9T_DEFAULTS"; }
 profile() { : > "$HOME/Library/ColorSync/Profiles/$1"; }
 # config <lines...>: replace the config file with these lines.
 config() { printf '%s\n' "$@" > "$XDG_CONFIG_HOME/g9-mode/config"; }
@@ -203,7 +214,7 @@ expect_log "photo: HDR off at 120 Hz, the profile, RGB, brightness, Local Dimmin
     "set -name=$D -greenHardwareGain=46%" \
     "set -name=$D -blueHardwareGain=50%" \
     "set -name=$D -hardwareBrightness=24%" \
-    "set -name=$D -ddc -vcp=0xE7 -value=0"
+    "set -name=$D -ddc -vcp=0xE7 -value=0" "get -identifiers"
 check "photo names the mode and what it set ($OUT)" has "$OUT" "photo: HDR off, 120Hz, G9-Photo.icc, RGB 43/46/50, brightness 24, Local Dimming Off."
 check "photo asks for nothing by hand ($OUT)" lacks "$OUT" "by hand"
 
@@ -218,7 +229,7 @@ expect_log "work: its own profile, RGB and brightness" \
     "set -name=$D -greenHardwareGain=46%" \
     "set -name=$D -blueHardwareGain=50%" \
     "set -name=$D -hardwareBrightness=35%" \
-    "set -name=$D -ddc -vcp=0xE7 -value=0"
+    "set -name=$D -ddc -vcp=0xE7 -value=0" "get -identifiers"
 
 setup; profile G9-Photo.icc
 run work
@@ -232,7 +243,7 @@ run play
 check "play exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "play: HDR on at 120 Hz, then Local Dimming High; no profile, RGB or brightness" \
     "set -name=$D -hdr=on -refreshRate=120Hz" \
-    "set -name=$D -ddc -vcp=0xE7 -value=3"
+    "set -name=$D -ddc -vcp=0xE7 -value=3" "get -identifiers"
 check "play reports Local Dimming High ($OUT)" has "$OUT" "play: HDR on, 120Hz, Local Dimming High."
 
 echo "custom modes"
@@ -240,12 +251,12 @@ setup; config "[reading]" "brightness = 15"
 run reading
 check "a brightness-only mode exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "a brightness-only mode sends only the brightness" \
-    "set -name=$D -hardwareBrightness=15%"
+    "set -name=$D -hardwareBrightness=15%" "get -identifiers"
 
 setup; config "[empty]"
 run empty
 check "an empty mode exits 0 (rc=$RC)" [ "$RC" -eq 0 ]
-expect_log "an empty mode sends nothing"
+expect_log "an empty mode sends nothing" "get -identifiers"
 check "an empty mode says so ($OUT)" [ "$OUT" == "empty: nothing to set." ]
 
 setup; config "[film]" "key = F" "hdr = on" "refresh = 24" "local_dimming = auto"
@@ -253,20 +264,20 @@ run film
 check "a fourth mode exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "a film mode at 24 Hz with Local Dimming Auto" \
     "set -name=$D -hdr=on -refreshRate=24Hz" \
-    "set -name=$D -ddc -vcp=0xE7 -value=1"
+    "set -name=$D -ddc -vcp=0xE7 -value=1" "get -identifiers"
 
 setup; config "[low]" "local_dimming = low"
 run low
-expect_log "low maps to 2" "set -name=$D -ddc -vcp=0xE7 -value=2"
+expect_log "low maps to 2" "set -name=$D -ddc -vcp=0xE7 -value=2" "get -identifiers"
 
 setup; config "[r]" "refresh = 60"
 run r
-expect_log "refresh alone is sent without hdr" "set -name=$D -refreshRate=60Hz"
+expect_log "refresh alone is sent without hdr" "set -name=$D -refreshRate=60Hz" "get -identifiers"
 
 setup; mkdir -p "$ROOT/abs"; : > "$ROOT/abs/X.icc"; config "[abs]" "profile = $ROOT/abs/X.icc"
 run abs
 expect_log "an absolute profile path is used as is" \
-    "set -name=$D -colorProfileURL=file://$ROOT/abs/X.icc -protectSDRProfile=on"
+    "set -name=$D -colorProfileURL=file://$ROOT/abs/X.icc -protectSDRProfile=on" "get -identifiers"
 
 setup
 run
@@ -297,17 +308,17 @@ setup; mkdir -p "$ROOT/My Profiles"; : > "$ROOT/My Profiles/DisplayCAL #1 50%?.i
 run cal
 check "a profile path with spaces, #, % and ? is applied (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "the profile URL is percent-encoded" \
-    "set -name=$D -colorProfileURL=file://$ROOT/My%20Profiles/DisplayCAL%20%231%2050%25%3F.icc -protectSDRProfile=on"
+    "set -name=$D -colorProfileURL=file://$ROOT/My%20Profiles/DisplayCAL%20%231%2050%25%3F.icc -protectSDRProfile=on" "get -identifiers"
 
 setup; : > "$PROF/G9 Photo.icc"; config "[sp]" "profile = G9 Photo.icc"
 run sp
 expect_log "a bare profile name with a space is encoded too" \
-    "set -name=$D -colorProfileURL=file://$PROF/G9%20Photo.icc -protectSDRProfile=on"
+    "set -name=$D -colorProfileURL=file://$PROF/G9%20Photo.icc -protectSDRProfile=on" "get -identifiers"
 
 setup; : > "$PROF/Écran é.icc"; config "[utf]" "profile = Écran é.icc"
 run utf
 expect_log "a non-ASCII profile name is encoded as UTF-8 bytes" \
-    "set -name=$D -colorProfileURL=file://$PROF/%C3%89cran%20%C3%A9.icc -protectSDRProfile=on"
+    "set -name=$D -colorProfileURL=file://$PROF/%C3%89cran%20%C3%A9.icc -protectSDRProfile=on" "get -identifiers"
 
 setup; config "[full]" "rgb = 40 41 42" "black_level = 50 51 52" "contrast = 55" "brightness = 30" "volume = 20" "local_dimming = low"
 run full
@@ -322,7 +333,7 @@ expect_log "monitor settings go through BetterDisplay, in the fixed order" \
     "set -name=$D -hardwareContrast=55%" \
     "set -name=$D -hardwareBrightness=30%" \
     "set -name=$D -volume=20%" \
-    "set -name=$D -ddc -vcp=0xE7 -value=2"
+    "set -name=$D -ddc -vcp=0xE7 -value=2" "get -identifiers"
 check "the summary names every value ($OUT)" has "$OUT" "full: RGB 40/41/42, black level 50/51/52, contrast 55, brightness 30, volume 20, Local Dimming Low."
 
 setup Darwin 0 4; config "[full]" "black_level = 50 50 50" "contrast = 55" "volume = 20"
@@ -348,7 +359,7 @@ expect_log "failed monitor writes: every write is still tried" \
     "set -name=$D -greenHardwareGain=46%" \
     "set -name=$D -blueHardwareGain=50%" \
     "set -name=$D -hardwareBrightness=24%" \
-    "set -name=$D -ddc -vcp=0xE7 -value=0"
+    "set -name=$D -ddc -vcp=0xE7 -value=0" "get -identifiers"
 check "failed monitor writes say what to set by hand ($OUT)" has "$OUT" "set RGB 43/46/50, Brightness 24 and Local Dimming Off by hand"
 
 setup Darwin 0 0 4; profile G9-Photo.icc
@@ -401,7 +412,7 @@ expect_log "status only reads, brightness last" \
     "get -name=$D -blueHardwareGain" \
     "get -name=$D -redHardwareBlackLevel" \
     "get -name=$D -greenHardwareBlackLevel" \
-    "get -name=$D -blueHardwareBlackLevel"
+    "get -name=$D -blueHardwareBlackLevel" "get -identifiers"
 check "status prints a Brightness line ($OUT)" has "$OUT" "Brightness:"
 check "status prints an RGB line ($OUT)" has "$OUT" "RGB:"
 check "status prints a Contrast line ($OUT)" has "$OUT" "Contrast:"
@@ -410,7 +421,7 @@ check "status prints a Black level line ($OUT)" has "$OUT" "Black level:"
 setup; config "[broken" "garbage" "rgb = 1"
 run status
 check "status ignores a broken config (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
-check "status still reads everything with a broken config" [ "$(wc -l < "$LOG")" -eq 11 ]
+check "status still reads everything with a broken config" [ "$(wc -l < "$LOG")" -eq 12 ]
 
 setup Darwin 0 4
 run status
@@ -422,6 +433,73 @@ setup Darwin 3
 run status
 check "status fails when betterdisplaycli fails" [ "$RC" -ne 0 ]
 expect_log "status stops at the first failed read" "get -name=$D -hdr"
+
+echo "BetterDisplay warning and status line"
+WARN="Warning: BetterDisplay Combined brightness or software adjustments are on for this display; run 'g9-mode setup'."
+last_line() { printf '%s\n' "$1" | tail -n 1; }
+first_line() { printf '%s\n' "$1" | head -n 1; }
+
+setup; profile G9-Work.icc
+printf 'allowCombinedBrightness@Display:3=1\nallowSoftwareAdjustments@Display:3=0\n' > "$G9T_DEFAULTS"
+run work
+check "warning when combined on: last line is the warning ($OUT)" [ "$(last_line "$OUT")" == "$WARN" ]
+check "warning when combined on: rc 0 (rc=$RC)" [ "$RC" -eq 0 ]
+check "warning when combined on: the result line comes first ($OUT)" has "$(first_line "$OUT")" "work: HDR off"
+
+setup; profile G9-Work.icc
+printf 'allowSoftwareAdjustments@Display:3=0\n' > "$G9T_DEFAULTS"
+run work
+check "warning when never set: last line is the warning ($OUT)" [ "$(last_line "$OUT")" == "$WARN" ]
+check "warning when never set: rc 0 (rc=$RC)" [ "$RC" -eq 0 ]
+
+setup; profile G9-Work.icc
+printf 'allowCombinedBrightness@Display:3=0\nallowSoftwareAdjustments@Display:3=1\n' > "$G9T_DEFAULTS"
+run work
+check "warning when only software adjustments on ($OUT)" [ "$(last_line "$OUT")" == "$WARN" ]
+
+setup; profile G9-Work.icc
+run work
+check "no warning when both off ($OUT)" lacks "$OUT" "Warning"
+check "no warning when both off: one output line ($OUT)" [ "$(printf '%s\n' "$OUT" | wc -l)" -eq 1 ]
+
+setup; profile G9-Work.icc
+printf '{ "name" : "Some Other", "deviceType" : "Display", "tagID" : "9" }\n' > "$G9T_IDENTIFIERS"
+printf 'allowCombinedBrightness@Display:3=1\n' > "$G9T_DEFAULTS"
+run work
+check "no warning when the lookup fails (rc=$RC: $OUT)" bash -c '[[ $1 -eq 0 && $2 != *Warning* && $(printf "%s\n" "$2" | wc -l) -eq 1 ]]' _ "$RC" "$OUT"
+
+setup; profile G9-Work.icc
+export G9T_READ_ERR='boom'
+printf 'allowCombinedBrightness@Display:3=1\n' > "$G9T_DEFAULTS"
+printf '#!/bin/sh\necho boom >&2\nexit 1\n' > "$BIN/defaults"
+run work
+check "no warning when a setting reads unknown ($OUT)" lacks "$OUT" "Warning"
+check "no warning when a setting reads unknown: rc 0 (rc=$RC)" [ "$RC" -eq 0 ]
+
+setup Darwin 0 4; profile G9-Work.icc
+printf 'allowCombinedBrightness@Display:3=1\nallowSoftwareAdjustments@Display:3=1\n' > "$G9T_DEFAULTS"
+run work
+check "warning after failed DDC: first line has the by-hand note ($OUT)" has "$(first_line "$OUT")" "set "
+check "warning after failed DDC: first line names by hand ($OUT)" has "$(first_line "$OUT")" "by hand"
+check "warning after failed DDC: second line is the warning ($OUT)" [ "$(printf '%s\n' "$OUT" | sed -n 2p)" == "$WARN" ]
+check "warning after failed DDC: rc 0 (rc=$RC)" [ "$RC" -eq 0 ]
+
+setup
+run status
+check "status line, both off ($OUT)" has "$OUT" "BetterDisplay: combined brightness off, software adjustments off"
+setup
+printf 'allowCombinedBrightness@Display:3=1\n' > "$G9T_DEFAULTS"
+run status
+check "status line, combined on and adjustments not set ($OUT)" has "$OUT" "BetterDisplay: combined brightness on, software adjustments not set"
+setup
+printf '{ "name" : "Some Other", "deviceType" : "Display", "tagID" : "9" }\n' > "$G9T_IDENTIFIERS"
+run status
+check "status line, lookup failing ($OUT)" has "$OUT" "BetterDisplay: unknown"
+check "status line, lookup failing: rc 0 (rc=$RC)" [ "$RC" -eq 0 ]
+setup
+printf '#!/bin/sh\necho boom >&2\nexit 1\n' > "$BIN/defaults"
+run status
+check "status line, a setting unknown ($OUT)" has "$OUT" "BetterDisplay: combined brightness unknown, software adjustments unknown"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]

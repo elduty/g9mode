@@ -265,7 +265,9 @@ find_cli() {
 # displays_tsv: read `get -identifiers` text on stdin (JSON objects joined by
 # "},{", not a valid array) and print one line per object:
 # deviceType<TAB>name<TAB>tagID<TAB>productName<TAB>originalName. A missing
-# field is empty.
+# field is empty. Limitation: a display name containing "{", "}" or an escaped
+# quote is mis-parsed; BetterDisplay's names are plain model names, so this is
+# accepted.
 displays_tsv() {
     awk '
         function emit() { print f["deviceType"] "\t" f["name"] "\t" f["tagID"] "\t" f["productName"] "\t" f["originalName"] }
@@ -333,6 +335,36 @@ bd_setting() {
     else
         echo unknown
     fi
+}
+
+# bd_warning: print one warning line when Combined brightness or software
+# adjustments are on or never set for the display. Silent when the tag lookup
+# fails or a setting reads unknown. Always returns 0.
+bd_warning() {
+    local tag key v
+    tag="$(tag_for "$display")" || return 0
+    for key in allowCombinedBrightness allowSoftwareAdjustments; do
+        v="$(bd_setting "$key" "$tag")"
+        if [[ "$v" == on || "$v" == unset ]]; then
+            echo "Warning: BetterDisplay Combined brightness or software adjustments are on for this display; run 'g9-mode setup'."
+            return 0
+        fi
+    done
+    return 0
+}
+
+# bd_status_line: print the BetterDisplay line of status.
+bd_status_line() {
+    local tag combined adjust
+    if ! tag="$(tag_for "$display")"; then
+        echo "BetterDisplay: unknown"
+        return 0
+    fi
+    combined="$(bd_setting allowCombinedBrightness "$tag")"
+    adjust="$(bd_setting allowSoftwareAdjustments "$tag")"
+    [[ "$combined" == unset ]] && combined="not set"
+    [[ "$adjust" == unset ]] && adjust="not set"
+    echo "BetterDisplay: combined brightness $combined, software adjustments $adjust"
 }
 
 # wait_cli: poll until BetterDisplay's CLI answers, up to G9_CLI_WAIT seconds.
@@ -590,6 +622,7 @@ apply_mode() {
 
 if [[ "$command" != status ]]; then
     apply_mode "$idx"
+    bd_warning
     exit 0
 fi
 
@@ -614,3 +647,4 @@ else
 fi
 printf 'HDR: %s\nRefresh: %s\nProfile: %s\nBrightness: %s\nContrast: %s\nRGB: %s\nBlack level: %s\n' \
     "$hdr" "$rate" "$profile" "$brightness" "$contrast" "$rgb_now" "$black_now"
+bd_status_line
