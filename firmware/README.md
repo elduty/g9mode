@@ -1,0 +1,124 @@
+# Local Dimming over DDC/CI: firmware patch
+
+A builder for a patched firmware image for the **49" Samsung Odyssey Neo G9 (G95NA, `LS49AG95xN`) on firmware `M-A9549GGPA-1015.0` only**. The patched monitor accepts Local Dimming over DDC/CI:
+
+| VCP 0xE7 value | Local Dimming |
+| --- | --- |
+| 0 | Off |
+| 1 | Auto |
+| 2 | Low |
+| 3 | High |
+
+The write makes the same firmware call as the OSD menu, so the monitor behaves as if you had picked the setting there. It is write-only: there is no readback, so check the OSD if in doubt. Other values are ignored, like any VCP code the monitor does not support.
+
+The image also carries the DisplayPort DDC/CI patch from [zhubaohi/neo-g9-49-dp-ddcci](https://github.com/zhubaohi/neo-g9-49-dp-ddcci), so DDC works over DisplayPort as well as HDMI.
+
+No Samsung firmware is distributed here. You download the stock image from Samsung and build the patched one yourself. The builder refuses any input that is not the exact stock 1015.0 image, and refuses to write any output that does not hash to the images described below.
+
+> Flashing modified firmware can brick the monitor. The Neo G9 has a single flash bank: if an update is interrupted, recovery means opening the monitor and programming its SPI flash chip directly. There is no warranty of any kind. You do this at your own risk.
+
+## Why
+
+Stock firmware has no DDC code for Local Dimming: a full VCP scan shows no value that changes when you change it in the OSD. The stock Auto setting also dims SDR content, which crushes shadows on a panel calibrated for photo work. Without the patch, the only way to get Off for SDR and High for HDR is the OSD, every time.
+
+## How it was found
+
+Static analysis of the stock 1015.0 image (SPARC V8, big-endian; the `Leon2M` main CPU of the Novatek NT68500 scaler), with the container format and DP patch site from the upstream project. Addresses below are virtual addresses in chunk 5; the file offset is VA + `0x2AF60`.
+
+- The DDC/CI SET handler dispatches through a 256-entry jump table at `0xB174`. Brightness (`0x10`), the RGB gains and the other picture controls each call `SetOsdValue(id, value, flag)` at `0xC8E48`, the same function the OSD menu uses, so a DDC write and an OSD change are the same thing to the firmware.
+- Local Dimming is OSD item `0x5F`. Its setter (`0xC9120`) stores the value, applies per-value tuning, and re-runs the Local Dimming resolver (`0xD00E4`). The OSD menu steps through it with `SetOsdValue(0x5F, v, 1)` (at `0x42DB4`), wrapping 3 back to 0, and the setter has separate code for each of 0 Off, 1 Auto, 2 Low and 3 High.
+- Why Auto dims SDR: under Auto the resolver checks for HDR first, but for SDR it also consults further input probes (FreeSync/colour metadata), and if any of them trips it picks a dimming state. There is no "SDR means off" branch.
+- No space in the image could be proven free for new code, so the patch reuses an existing handler. VCP `0xE7` is an engineering SET code (it toggles one scaler register bit) that no normal tool sends. Its handler at `0xC158` is reachable only through its own jump-table slot: the instruction before it is an unconditional branch, the only branch into its body from elsewhere is its own tail, and nothing at boot runs it.
+
+The first 11 instructions of that handler are replaced; the jump table is not touched:
+
+```text
+c158  d00c6004  ldub  [%l1+4], %o0       ! SH (high byte of the value)
+c15c  80a22000  cmp   %o0, 0
+c160  12bfffb1  bne   0xc024             ! SH != 0: ignore, like an unsupported VCP
+c164  d20c6005  ldub  [%l1+5], %o1       ! (delay) SL (low byte)
+c168  80a26003  cmp   %o1, 3
+c16c  18bfffae  bgu   0xc024             ! SL > 3: ignore
+c170  9010205f  mov   0x5f, %o0          ! (delay) OSD item: Local Dimming
+c174  4002f335  call  0xc8e48            ! SetOsdValue(0x5f, SL, 1)
+c178  94102001  mov   1, %o2             ! (delay) flag 1, as the OSD menu
+c17c  10bfffca  ba    0xc0a4             ! the SET success path other handlers use
+c180  1b2a00df  sethi 0x2a00df, %o5      ! (delay) the base that path expects
+```
+
+The rest of the old handler stays in place, unreachable. The new body was also run in an emulator with `SetOsdValue` stubbed: SL 0 to 3 calls it with `(0x5F, SL, 1)` and continues to the success path; other SL or SH values go to the unsupported path without calling anything.
+
+### What changes in the file
+
+35 bytes, all inside chunk 5:
+
+- 1 byte at file `0x0CC48F`, `0x50` to `0x52`: the upstream DP patch.
+- 34 bytes in file `0x0370B8`..`0x0370E3`: the new handler (11 words; some bytes happen to be unchanged).
+
+On 1015.0 the container uses sentinel checksums for chunks 5 to 8, so no header changes. The only integrity check is the updater's whole-file 16-bit byte sum, which goes in the filename. The builder checks the stock bytes at every site it reads or writes (the handler, the words on either side, the jump-table slots, the first word of each function it branches to) and stops on any mismatch.
+
+| File | sum16 | SHA-256 |
+| --- | --- | --- |
+| stock `M-A9549GGPA-1015.0` | `4063` | `afbfdde1a39b894ec2f0807a204518e474a67aa4e8a3be326dd6416d066787e1` |
+| DP + Local Dimming `M-A9549GGPA-0000.0[4246].img` | `4246` | `bddfa09fae2e09f7c47c6593ab4cfb7743ce9c547daa8e7d4414822563b3f69d` |
+| DP only (rollback) `M-A9549GGPA-0000.0[4065].img` | `4065` | `70b3e49b45a9c6f9cf300834d4abe50454a7baefaf653f1bb206266f7dd4cd53` |
+
+The DP-only image is byte-identical to the one the upstream project publishes for 1015.0.
+
+## Build
+
+You need Python 3 (standard library only) and a clone of the upstream project, whose container parser the builder reuses:
+
+```bash
+git clone https://github.com/zhubaohi/neo-g9-49-dp-ddcci
+```
+
+Download the 1015.0 firmware zip from Samsung (the link is in the upstream README's version table), then:
+
+```bash
+python3 -I firmware/patch_ld.py --dp-repo path/to/neo-g9-49-dp-ddcci path/to/M-A9549GGPA.zip
+```
+
+It accepts the zip or the `.img` inside it, and writes:
+
+- `build/M-A9549GGPA-0000.0[4246].img`: DP + Local Dimming
+- `build/rollback_dp_only/M-A9549GGPA-0000.0[4065].img`: DP only
+
+`--out DIR` changes the output directory. Check the SHA-256 against the table above before flashing.
+
+## Flash
+
+The same way as the upstream DP patch (see its README for the details and the recovery notes):
+
+1. Quick-format a USB stick as FAT32 (MBR).
+2. Copy only `M-A9549GGPA-0000.0[4246].img` to its root. Keep the name exactly: version `0000.0` makes the updater accept it whatever is installed, and `[4246]` is the checksum it verifies before it writes anything.
+3. Plug it into the monitor's service USB port, then OSD → **Support** → **Software Update**.
+4. Do not cut power or pull the stick until the monitor restarts by itself.
+
+## Test
+
+With [BetterDisplay](https://github.com/waydabber/BetterDisplay)'s CLI:
+
+```bash
+betterdisplaycli set -name="<your display>" -ddc -vcp=0xE7 -value=0   # Off
+betterdisplaycli set -name="<your display>" -ddc -vcp=0xE7 -value=3   # High
+```
+
+Open the OSD after each write: its Local Dimming setting should show the value you sent. Then set `local_dimming=patched` in the `g9-mode` config.
+
+## Roll back
+
+- To keep DP DDC but drop the Local Dimming change, flash `rollback_dp_only/M-A9549GGPA-0000.0[4065].img` the same way.
+- To return to stock, use the upstream project's stock rollback image (its `patch_firmware.py` writes one), or a later Samsung release.
+
+## Limits
+
+- Firmware 1015.0 only. The builder stops on any other image.
+- The old 0xE7 behaviour (an engineering toggle of one scaler register bit) is gone.
+- DDC can set Local Dimming in picture modes where the OSD greys it out; the monitor recomputes it on the next mode change.
+- No readback: the monitor does not answer reads of 0xE7.
+- A value set over DDC survives a power cycle (confirmed on a G95NA, 1015.0): it goes through the same save path as the OSD and the DDC brightness control. `g9-mode` sets it on every mode switch anyway.
+
+## Credits
+
+The container parsing, the DP patch and the flashing method are from [zhubaohi/neo-g9-49-dp-ddcci](https://github.com/zhubaohi/neo-g9-49-dp-ddcci), MIT licence, copyright (c) 2026 zhubaohi. The builder loads that project's `patch_firmware.py` from your clone; no code from it is copied here. Samsung firmware images remain the property of Samsung Electronics Co., Ltd.

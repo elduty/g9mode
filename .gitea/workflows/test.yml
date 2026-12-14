@@ -1,0 +1,38 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        # The tests need bash and python3 only; betterdisplaycli and uname are
+        # stubbed. shellcheck comes from apt when the image lacks it.
+        run: |
+          command -v shellcheck || { apt-get update -qq && apt-get install -y -qq shellcheck; }
+          bash --version | head -1
+          python3 --version
+          shellcheck --version | sed -n 2p
+
+      - name: Shell tests
+        run: bash tests/g9-mode.sh
+
+      - name: Python tests
+        # The real-image test is skipped: no Samsung firmware in CI.
+        run: python3 -B tests/patch_ld.test.py
+
+      - name: shellcheck
+        # Every tracked file with a sh or bash shebang, found by content so a
+        # new script is covered without a list.
+        run: |
+          files=$(git ls-files -z | xargs -0 awk 'FNR == 1 && /^#!.*[\/ ](ba|da|k)?sh([ \t]|$)/ { print FILENAME } { nextfile }')
+          [ -n "$files" ] || { echo "no shell files found"; exit 1; }
+          echo "$files"
+          # shellcheck disable=SC2086
+          shellcheck -S warning $files
