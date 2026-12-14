@@ -37,13 +37,14 @@ fresh() {
     rm -rf "$HOME" "$LOGS" "$BIN" "$REPO" "$APPS"
     mkdir -p "$HOME" "$LOGS" "$BIN" "$APPS" "$REPO/bin" "$REPO/hammerspoon"
     export G9_APPLICATIONS="$APPS"
+    unset G9T_SETUP_WRITES_CONFIG
     export G9T_SETUP_RC=0 G9T_BREW_LIST_RC=1 G9T_BREW_INSTALL_RC=0 G9T_CLI_OK_AFTER=1
     export G9_START_WAIT=5
     cp "$SRC" "$REPO/install.sh" 2> /dev/null
     chmod +x "$REPO/install.sh"
     : > "$REPO/hammerspoon/g9-mode.lua"
     # shellcheck disable=SC2016
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/setup.log"\nprintf "setup\\n" >> "%s/events.log"\nexit "$G9T_SETUP_RC"\n' "$LOGS" "$LOGS" > "$REPO/bin/g9-mode"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/setup.log"\nprintf "setup\\n" >> "%s/events.log"\nif [ -n "${G9T_SETUP_WRITES_CONFIG:-}" ]; then d="${XDG_CONFIG_HOME:-$HOME/.config}/g9-mode"; mkdir -p "$d"; : > "$d/config"; fi\nexit "$G9T_SETUP_RC"\n' "$LOGS" "$LOGS" > "$REPO/bin/g9-mode"
     chmod +x "$REPO/bin/g9-mode"
     printf '#!/bin/sh\necho Darwin\n' > "$BIN/uname"
     # brew: `list` exits $G9T_BREW_LIST_RC; `install` exits $G9T_BREW_INSTALL_RC
@@ -192,6 +193,42 @@ G9T_SETUP_RC=1 run
 check "says it did not quit ($OUT)" has "$OUT" "did not quit"
 check "not opened" test "$(count open Hammerspoon)" -eq 0
 check "rc is setup's ($RC)" test "$RC" -eq 1
+
+echo "install: init.lua"
+fresh; mkdir -p "$HOME/.hammerspoon/init.lua"
+run
+check "failed write reported ($OUT)" has "$OUT" "failed: could not write $(INIT)"
+check "carries on to setup" test "$(count setup setup)" -eq 1
+fresh; mkdir -p "$HOME/.hammerspoon"; printf 'hs.alert("x")\n' > "$(INIT)"
+run
+check "newline-terminated init.lua gets no blank line" test "$(grep -c '^$' "$(INIT)")" -eq 0
+check "require appended" test "$(requires)" -eq 1
+fresh; mkdir -p "$HOME/.hammerspoon"; printf 'hs.alert("x")' > "$(INIT)"
+run
+check "unterminated init.lua: require on its own line" test "$(requires)" -eq 1
+
+echo "install: Hammerspoon restarts only when something changed"
+fresh; installed Hammerspoon; run
+rm -f "$LOGS/events.log" "$LOGS/osascript.log" "$LOGS/open.log"
+run
+check "nothing changed: no quit" test "$(count osascript Hammerspoon)" -eq 0
+check "nothing changed: no open" test "$(count open Hammerspoon)" -eq 0
+check "nothing changed: says so ($OUT)" has "$OUT" "ok: Hammerspoon is running with g9-mode"
+rm -f "$LOGS/events.log" "$LOGS/osascript.log" "$LOGS/open.log"
+G9T_SETUP_WRITES_CONFIG=1 run
+check "config newly written by setup: quit" test "$(count osascript Hammerspoon)" -eq 1
+check "config newly written by setup: opened after" before 'quit app "Hammerspoon"' "open -a Hammerspoon"
+rm -f "$LOGS/events.log" "$LOGS/osascript.log" "$LOGS/open.log"
+G9T_SETUP_WRITES_CONFIG=1 run
+check "config already there: no restart" test "$(count osascript Hammerspoon)" -eq 0
+fresh; installed Hammerspoon; run
+rm -f "$LOGS/osascript.log" "$LOGS/open.log" "$(LINK_LUA)"
+run
+check "link recreated: restart" test "$(count osascript Hammerspoon)" -eq 1
+fresh; installed Hammerspoon; run
+rm -f "$LOGS/osascript.log" "$LOGS/open.log" "$(INIT)"
+run
+check "require appended again: restart" test "$(count osascript Hammerspoon)" -eq 1
 
 echo "install: not macOS"
 fresh; printf '#!/bin/sh\necho Linux\n' > "$BIN/uname"

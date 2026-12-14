@@ -132,7 +132,8 @@ It works from wherever the repo is cloned and is safe to re-run. It runs on macO
 6. **Setup.** Always run `<repo>/bin/g9-mode setup` directly, not through the link. A real file the user kept at the link path may be an older copy without `setup` (Claude's call).
 7. **Hammerspoon, after setup (Claude's call).** Hammerspoon reads `g9-mode list` only when the module loads, so it has to load after setup has written the config and init.lua has the `require`.
    - Not running: start it.
-   - Already running: quit it and start it again. That is cheap, with no effect on the screen.
+   - Already running: quit it and start it again only if this run changed something Hammerspoon reads: it appended the `require` to `init.lua`, created or replaced the `g9-mode.lua` link, or setup wrote the config (it did not exist before setup and does now). The restart is cheap, with no effect on the screen. If nothing changed, leave it alone and print `ok: Hammerspoon is running with g9-mode`.
+   - If it is still running after the quit wait (10 s), print that it didn't quit and to reload its config by hand, and don't start it.
    - Then exit with setup's code.
 
 The README's Requirements list keeps only:

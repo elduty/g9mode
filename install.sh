@@ -60,6 +60,8 @@ else
 fi
 
 # 3. Links. Never replace a real file or a working link of the user's.
+# LINKED is set to 1 whenever link() creates or replaces a link.
+LINKED=0
 link() { # <target> <link path>
     local target="$1" path="$2" cur
     mkdir -p "$(dirname "$path")"
@@ -71,6 +73,7 @@ link() { # <target> <link path>
             say "todo: $path links to $cur, not $target; left alone"
         else
             if rm -f "$path" && ln -s "$target" "$path"; then
+                LINKED=1
                 say "fixed: replaced $path (it pointed to $cur, which no longer exists)"
             else
                 say "failed: could not link $path to $target; continuing"
@@ -80,6 +83,7 @@ link() { # <target> <link path>
         say "todo: $path is a file of yours; left alone (it should link to $target)"
     else
         if ln -s "$target" "$path"; then
+            LINKED=1
             say "fixed: linked $path"
         else
             say "failed: could not link $path to $target; continuing"
@@ -87,16 +91,26 @@ link() { # <target> <link path>
     fi
 }
 link "$REPO/bin/g9-mode" "$HOME/.local/bin/g9-mode"
+LINKED=0
 link "$REPO/hammerspoon/g9-mode.lua" "$HOME/.hammerspoon/g9-mode.lua"
+# HS_CHANGED: this run changed something Hammerspoon reads (module link,
+# init.lua, or the config setup writes), so a running Hammerspoon must reload.
+HS_CHANGED="$LINKED"
 
 # 4. The require line, unless a line of init.lua already requires g9-mode.
 INIT="$HOME/.hammerspoon/init.lua"
 if grep -Eq "^[[:space:]]*require[[:space:](]+[\"']g9-mode[\"']" "$INIT" 2> /dev/null; then
     say "ok: $INIT requires g9-mode"
 else
-    # Start on a new line if the file does not end with one.
+    # Start on a new line if the file does not end with one. $(...) strips a
+    # trailing newline, so a newline-terminated file yields an empty string.
     [[ -s "$INIT" && -n "$(tail -c 1 "$INIT")" ]] && printf '\n' >> "$INIT"
-    printf 'require("g9-mode")\n' >> "$INIT" && say "fixed: added require(\"g9-mode\") to $INIT"
+    if printf 'require("g9-mode")\n' >> "$INIT"; then
+        HS_CHANGED=1
+        say "fixed: added require(\"g9-mode\") to $INIT"
+    else
+        say "failed: could not write $INIT; continuing"
+    fi
 fi
 
 # 5. Start BetterDisplay (setup needs it), then wait for the CLI to answer.
@@ -129,23 +143,32 @@ if find_cli; then
 fi
 
 # 6. Setup, run from the clone: a file of yours at the link path may predate it.
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/g9-mode/config"
+had_config=0
+[[ -e "$CONFIG" ]] && had_config=1
 "$REPO/bin/g9-mode" setup
 rc=$?
+[[ "$had_config" -eq 0 && -e "$CONFIG" ]] && HS_CHANGED=1
 
-# 7. Hammerspoon reads `g9-mode list` when its module loads, so load it now.
+# 7. Hammerspoon reads `g9-mode list` when its module loads, so a running one
+# is restarted only if this run changed what it reads; a stopped one is started.
 if [[ -d "$APPS/Hammerspoon.app" ]]; then
-    if pgrep -x Hammerspoon > /dev/null 2>&1; then
+    if ! pgrep -x Hammerspoon > /dev/null 2>&1; then
+        open -a Hammerspoon
+    elif [[ "$HS_CHANGED" -eq 0 ]]; then
+        say "ok: Hammerspoon is running with g9-mode"
+    else
         osascript -e 'quit app "Hammerspoon"'
         waited=0
         while pgrep -x Hammerspoon > /dev/null 2>&1 && [[ "$waited" -lt 10 ]]; do
             sleep 1
             waited=$((waited + 1))
         done
-    fi
-    if pgrep -x Hammerspoon > /dev/null 2>&1; then
-        say "todo: Hammerspoon did not quit; reload its config by hand to load g9-mode"
-    else
-        open -a Hammerspoon
+        if pgrep -x Hammerspoon > /dev/null 2>&1; then
+            say "todo: Hammerspoon did not quit; reload its config by hand to load g9-mode"
+        else
+            open -a Hammerspoon
+        fi
     fi
 fi
 
