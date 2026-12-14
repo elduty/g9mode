@@ -23,7 +23,7 @@ That case points at a wider gap. The maintainer's dotfiles quietly do a lot of s
 
 ## Anti-goals
 
-- Never overwrite a file the user wrote: an existing `display` file, an existing `config`, or a real file (not a link) at `~/.local/bin/g9-mode` or `~/.hammerspoon/g9-mode.lua`.
+- Never overwrite a file the user wrote: an existing `display` file, an existing `config`, or a real file or a working link of their own at `~/.local/bin/g9-mode` or `~/.hammerspoon/g9-mode.lua`.
 - Never quit BetterDisplay when nothing needs changing.
 - Never let a failed check break a mode switch. The warning is advisory only.
 - Never ship the maintainer's calibration (profiles, RGB, brightness) as the starter config.
@@ -122,10 +122,13 @@ It works from wherever the repo is cloned and is safe to re-run. It runs on macO
 2. **No Homebrew.** Print the three things to install and carry on.
 3. **Links.** Create `~/.local/bin/g9-mode` → `<repo>/bin/g9-mode` and `~/.hammerspoon/g9-mode.lua` → `<repo>/hammerspoon/g9-mode.lua`.
    - A link already pointing there is left alone.
-   - A link pointing elsewhere is replaced, with a note.
-   - A real file is left alone and reported.
+   - A link to a path that no longer exists (a moved or deleted clone) is replaced, with a note.
+   - A link to anything else that exists is left alone and reported, because it may point into the user's own dotfiles. So is a real file.
 4. **Hammerspoon `require`.** Append `require("g9-mode")` to `~/.hammerspoon/init.lua` (creating it if needed) only when no line in it already requires `g9-mode`.
-5. **Start BetterDisplay.** Start it if it's installed and not running. Setup needs it.
+5. **Start BetterDisplay.** Setup needs it.
+   - Start it if it's installed and not running.
+   - Then poll `betterdisplaycli get -identifiers` until it answers (up to 15 s). A freshly started app doesn't answer at once.
+   - If it never answers, carry on: setup's step 1 then reports what to fix.
 6. **Setup.** Always run `<repo>/bin/g9-mode setup` directly, not through the link. A real file the user kept at the link path may be an older copy without `setup` (Claude's call).
 7. **Hammerspoon, after setup (Claude's call).** Hammerspoon reads `g9-mode list` only when the module loads, so it has to load after setup has written the config and init.lua has the `require`.
    - Not running: start it.
@@ -178,7 +181,8 @@ Every external tool is stubbed: `betterdisplaycli`, `defaults`, `osascript`, `pg
   - fresh HOME;
   - re-run is a no-op (init.lua gets one `require`);
   - a real file at a link target is kept;
-  - a foreign link is replaced;
+  - a dangling link is replaced, and a link to another existing file is kept;
+  - BetterDisplay started by install.sh: setup waits until the CLI answers;
   - setup runs from the repo even when a real file sits at the link path;
   - Hammerspoon starts after setup, or is restarted if it was running;
   - no Homebrew;
