@@ -4,6 +4,9 @@
 #   g9-mode <mode>   apply a mode from the config
 #   g9-mode list     one line per mode: name<TAB>hotkey<TAB>summary
 #   g9-mode status   print HDR, refresh rate, colour profile, brightness and RGB
+#   g9-mode setup    first-run checks: BetterDisplay's CLI, the display file; each
+#                    step prints ok:, fixed:, todo: or failed:, and exit 1 means
+#                    some step failed
 #
 # Configuration, in ${XDG_CONFIG_HOME:-~/.config}/g9-mode/:
 #   display  one line: the G9's name exactly as `betterdisplaycli get
@@ -77,7 +80,7 @@ load_modes() {
             [[ "${line: -1}" == "]" ]] || die "$where: expected [name], got '$line'"
             key="${line#[}" key="${key%]}"
             [[ "$key" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "$where: mode name '$key' must be lower-case letters, digits, - and _"
-            case "$key" in status|list|help) die "$where: '$key' is a command, not a mode name" ;; esac
+            case "$key" in status|list|help|setup) die "$where: '$key' is a command, not a mode name" ;; esac
             for (( j = 0; j <= i; j++ )); do
                 [[ "${MODE_NAME[j]}" == "$key" ]] && die "$where: duplicate mode '$key'"
             done
@@ -244,8 +247,133 @@ and_list() {
     printf '%s' "$out"
 }
 
+# find_cli: set CLI to betterdisplaycli's path, or return 1. Hammerspoon starts
+# tasks with a minimal PATH, so look in both Homebrew prefixes too.
+find_cli() {
+    if command -v betterdisplaycli > /dev/null 2>&1; then
+        CLI="$(command -v betterdisplaycli)"
+    elif [[ -x /opt/homebrew/bin/betterdisplaycli ]]; then
+        CLI=/opt/homebrew/bin/betterdisplaycli
+    elif [[ -x /usr/local/bin/betterdisplaycli ]]; then
+        CLI=/usr/local/bin/betterdisplaycli
+    else
+        return 1
+    fi
+}
+
+# displays_tsv: read `get -identifiers` text on stdin (JSON objects joined by
+# "},{", not a valid array) and print one line per object:
+# deviceType<TAB>name<TAB>tagID<TAB>productName<TAB>originalName. A missing
+# field is empty.
+displays_tsv() {
+    awk '
+        function emit() { print f["deviceType"] "\t" f["name"] "\t" f["tagID"] "\t" f["productName"] "\t" f["originalName"] }
+        {
+            gsub(/\{/, "\n{\n"); gsub(/\}/, "\n}\n")
+            n = split($0, ln, "\n")
+            for (i = 1; i <= n; i++) {
+                line = ln[i]
+                if (line == "{") { delete f; inobj = 1; continue }
+                if (line == "}") { if (inobj) emit(); inobj = 0; continue }
+                if (!inobj) continue
+                while (match(line, /"[A-Za-z]+"[ ]*:[ ]*("[^"]*"|[^,"} ]+)/)) {
+                    pair = substr(line, RSTART, RLENGTH)
+                    line = substr(line, RSTART + RLENGTH)
+                    key = substr(pair, 2); key = substr(key, 1, index(key, "\"") - 1)
+                    val = substr(pair, index(pair, ":") + 1)
+                    sub(/^[ ]+/, "", val); gsub(/^"|"$/, "", val)
+                    f[key] = val
+                }
+            }
+        }'
+}
+
+# tag_for <name>: print the tagID of the display called <name>, or return 1.
+tag_for() {
+    local ids
+    ids="$("$CLI" get -identifiers)" || return 1
+    printf '%s\n' "$ids" | displays_tsv | awk -F'\t' -v n="$1" '$2 == n && $3 != "" { print $3; found = 1; exit } END { exit !found }'
+}
+
+SETUP_FAILED=0
+SETUP_TODO=()
+
+# say <prefix> <text>: print one setup line; failed: marks the run failed and
+# todo: joins the closing list.
+say() {
+    printf '%s %s\n' "$1" "$2"
+    case "$1" in
+        failed:) SETUP_FAILED=1 ;;
+        todo:) SETUP_TODO+=("$2") ;;
+    esac
+}
+
+# setup_finish: print the closing list and exit 1 if any step failed, else 0.
+setup_finish() {
+    local item
+    if (( ${#SETUP_TODO[@]} )); then
+        printf '\nStill to do by hand:\n'
+        for item in "${SETUP_TODO[@]}"; do printf '  - %s\n' "$item"; done
+    fi
+    exit "$SETUP_FAILED"
+}
+
+# display_names <identifiers>: the names of the Display entries, for messages.
+display_names() {
+    printf '%s\n' "$1" | displays_tsv | awk -F'\t' '
+        $1 == "Display" { s = $2; if ($4 != "" && $4 != $2) s = s " (" $4 ")"; out = out (out == "" ? "" : ", ") s }
+        END { print (out == "" ? "none" : out) }'
+}
+
+# setup_cmd: the first-run checks. Each step prints one line; the first
+# failed: stops the run.
+setup_cmd() {
+    local ids names current matches count
+    [[ "$(uname -s)" == "Darwin" ]] || die "macOS only"
+
+    # 1. BetterDisplay's CLI.
+    if ! find_cli; then
+        say failed: "betterdisplaycli not found (brew install waydabber/betterdisplay/betterdisplaycli)"
+        setup_finish
+    fi
+    if ! ids="$("$CLI" get -identifiers)"; then
+        say failed: "betterdisplaycli does not answer: start BetterDisplay and turn on CLI access in Settings → Integration"
+        setup_finish
+    fi
+    names="$(display_names "$ids")"
+
+    # 2. The display file.
+    current=""
+    [[ -r "$DISPLAY_FILE" ]] && IFS= read -r current < "$DISPLAY_FILE"
+    if [[ -n "$current" ]]; then
+        if printf '%s\n' "$ids" | displays_tsv | awk -F'\t' -v n="$current" '$2 == n { found = 1 } END { exit !found }'; then
+            say ok: "$DISPLAY_FILE names the display '$current'"
+        else
+            say failed: "the name in $DISPLAY_FILE ('$current') matches no display; BetterDisplay shows: $names"
+            setup_finish
+        fi
+    else
+        matches="$(printf '%s\n' "$ids" | displays_tsv | awk -F'\t' '$1 == "Display" && (index($4, "LS49AG95") == 1 || index($5, "LS49AG95") == 1) { print $2 }')"
+        count=0
+        [[ -n "$matches" ]] && count="$(printf '%s\n' "$matches" | wc -l | tr -d ' ')"
+        if (( count == 1 )); then
+            mkdir -p "$CONFIG_DIR" && printf '%s\n' "$matches" > "$DISPLAY_FILE" \
+                || { say failed: "could not write $DISPLAY_FILE"; setup_finish; }
+            say fixed: "wrote $DISPLAY_FILE: '$matches'"
+        elif (( count == 0 )); then
+            say failed: "no Neo G9 (LS49AG95) found; BetterDisplay shows: $names. Put the G9's name in $DISPLAY_FILE"
+            setup_finish
+        else
+            say failed: "several displays matched the Neo G9 (LS49AG95): $names. Put the right one's name in $DISPLAY_FILE"
+            setup_finish
+        fi
+    fi
+
+    setup_finish
+}
+
 usage() {
-    printf 'usage: g9-mode <mode>|list|status\n' >&2
+    printf 'usage: g9-mode <mode>|list|status|setup\n' >&2
     if (( ${#MODE_NAME[@]} )); then
         printf 'modes: %s\n' "${MODE_NAME[*]}" >&2
     fi
@@ -255,6 +383,7 @@ usage() {
 [[ $# -le 1 ]] || usage
 command="${1:-help}"
 idx=""
+[[ "$command" == setup ]] && setup_cmd
 case "$command" in
     status) ;;
     list|help) load_modes ;;
@@ -271,17 +400,7 @@ fi
 
 [[ "$(uname -s)" == "Darwin" ]] || die "macOS only"
 
-# Hammerspoon starts tasks with a minimal PATH, so look in both Homebrew
-# prefixes too.
-if command -v betterdisplaycli > /dev/null 2>&1; then
-    CLI="$(command -v betterdisplaycli)"
-elif [[ -x /opt/homebrew/bin/betterdisplaycli ]]; then
-    CLI=/opt/homebrew/bin/betterdisplaycli
-elif [[ -x /usr/local/bin/betterdisplaycli ]]; then
-    CLI=/usr/local/bin/betterdisplaycli
-else
-    die "betterdisplaycli not found (brew install waydabber/betterdisplay/betterdisplaycli)"
-fi
+find_cli || die "betterdisplaycli not found (brew install waydabber/betterdisplay/betterdisplaycli)"
 
 display=""
 [[ -r "$DISPLAY_FILE" ]] && IFS= read -r display < "$DISPLAY_FILE"

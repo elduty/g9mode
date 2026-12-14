@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Tests for `g9-mode setup`.
+#
+# BetterDisplay and macOS are not available in CI, so uname, betterdisplaycli,
+# defaults, osascript, pgrep, open and sleep are stubbed on PATH. Each stub
+# appends its argv to its own log, so a test can assert what was (not) called.
+# The betterdisplaycli stub prints $G9T_IDENTIFIERS (a file) for
+# `get -identifiers`, exits with $G9T_BD_RC for calls containing -identifiers
+# and with $G9T_DDC_RC for calls containing "ardware".
+#
+# Usage: tests/g9-mode-setup.sh
+
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="${1:-$REPO_ROOT/bin/g9-mode}"
+
+ROOT="$(mktemp -d)"
+trap 'rm -rf "$ROOT"' EXIT
+pass=0
+fail=0
+ok()  { printf '  PASS: %s\n' "$1"; pass=$((pass + 1)); }
+bad() { printf '  FAIL: %s\n' "$1"; fail=$((fail + 1)); }
+# check <name> <command...>: PASS if the command succeeds, FAIL otherwise.
+check() { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+has() { [[ "$1" == *"$2"* ]]; }
+
+BIN="$ROOT/bin"
+LOGS="$ROOT/logs"
+mkdir -p "$BIN"
+
+# fresh: a new simulated Mac with every stub and a home with no g9-mode files.
+fresh() {
+    export HOME="$ROOT/home"
+    export XDG_CONFIG_HOME="$ROOT/config"
+    rm -rf "$HOME" "$XDG_CONFIG_HOME" "$LOGS" "$BIN"
+    mkdir -p "$HOME" "$XDG_CONFIG_HOME/g9-mode" "$LOGS" "$BIN"
+    export G9T_IDENTIFIERS="$ROOT/identifiers.txt"
+    export G9T_BD_RC=0 G9T_DDC_RC=0
+    : > "$G9T_IDENTIFIERS"
+    printf '#!/bin/sh\necho Darwin\n' > "$BIN/uname"
+    # shellcheck disable=SC2016  # $* must reach the stub unexpanded
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/bd.log"\ncase "$*" in\n  *-identifiers*) [ "$G9T_BD_RC" -eq 0 ] && cat "$G9T_IDENTIFIERS"; exit "$G9T_BD_RC";;\n  *ardware*) exit "$G9T_DDC_RC";;\nesac\nexit 0\n' "$LOGS" > "$BIN/betterdisplaycli"
+    local s
+    for s in defaults osascript pgrep open sleep; do
+        # shellcheck disable=SC2016
+        printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/%s.log"\nexit 1\n' "$LOGS" "$s" > "$BIN/$s"
+    done
+    chmod +x "$BIN"/*
+    # No betterdisplaycli on PATH unless a test links it back in.
+    export PATH="$BIN:/usr/bin:/bin"
+}
+hide_cli() { rm -f "$BIN/betterdisplaycli"; }
+DISPLAY_PATH() { printf '%s' "$XDG_CONFIG_HOME/g9-mode/display"; }
+# displays <json>: what `get -identifiers` prints.
+displays() { printf '%s\n' "$1" > "$G9T_IDENTIFIERS"; }
+GROUP='{ "deviceType" : "DisplayGroup", "name" : "Group", "tagID" : "1" }'
+G9='{ "tagID" : "3", "originalName" : "LS49AG95", "deviceType" : "Display", "productName" : "LS49AG95", "name" : "LS49AG95" }'
+
+run() { OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
+logged() { [[ -s "$LOGS/$1.log" ]]; }
+
+echo "setup: BetterDisplay CLI"
+fresh; hide_cli
+run setup
+check "no betterdisplaycli: failed with the brew command, rc 1 ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 1 && $2 == *failed:* && $2 == *"brew install waydabber/betterdisplay/betterdisplaycli"* ]]' _ "$RC" "$OUT"
+check "no betterdisplaycli: no defaults calls" bash -c '[[ ! -s "$1/defaults.log" ]]' _ "$LOGS"
+
+fresh; G9T_BD_RC=1
+run setup
+check "CLI does not answer: failed with the Integration hint, rc 1 ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 1 && $2 == *failed:* && $2 == *"Settings → Integration"* ]]' _ "$RC" "$OUT"
+
+echo "setup: display file"
+fresh; displays "[ $GROUP , $G9 ]"
+run setup
+check "writes the display file ($RC: $OUT)" [ "$(cat "$(DISPLAY_PATH)" 2>/dev/null)" == "LS49AG95" ]
+check "writes the display file: says fixed:" has "$OUT" "fixed:"
+
+fresh
+displays '[ { "deviceType" : "DisplayGroup", "name" : "Group" },{ "tagID" : "5", "originalName" : "LS49AG95", "deviceType" : "Display", "productName" : "LS49AG95", "name" : "Odyssey G95NA" } ]'
+run setup
+check "G9 renamed in BetterDisplay: the file holds the name ($OUT)" [ "$(cat "$(DISPLAY_PATH)" 2>/dev/null)" == "Odyssey G95NA" ]
+
+fresh
+displays '{ "deviceType" : "Display", "name" : "Dell", "tagID" : "2", "productName" : "DELL U2720Q", "originalName" : "DELL U2720Q" }'
+run setup
+check "no G9: failed listing the displays, rc 1 ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 1 && $2 == *failed:* && $2 == *"DELL U2720Q"* ]]' _ "$RC" "$OUT"
+check "no G9: no display file" bash -c '[[ ! -e "$1" ]]' _ "$(DISPLAY_PATH)"
+
+fresh
+displays "$G9,{ \"deviceType\" : \"Display\", \"name\" : \"LS49AG95 (2)\", \"tagID\" : \"4\", \"productName\" : \"LS49AG95\" }"
+run setup
+check "two G9s: failed with several, rc 1 ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 1 && $2 == *failed:* && $2 == *several* ]]' _ "$RC" "$OUT"
+check "two G9s: no display file" bash -c '[[ ! -e "$1" ]]' _ "$(DISPLAY_PATH)"
+
+fresh; displays "[ $GROUP , $G9 ]"
+printf 'LS49AG95' > "$(DISPLAY_PATH)"
+run setup
+check "existing display file matches: ok: ($OUT)" has "$OUT" "ok:"
+check "existing display file matches: unchanged byte for byte" \
+    bash -c '[[ "$(od -c "$1")" == "$(printf "LS49AG95" | od -c)" ]]' _ "$(DISPLAY_PATH)"
+
+fresh; displays "[ $GROUP , $G9 ]"
+printf 'Something else\n' > "$(DISPLAY_PATH)"
+run setup
+check "existing display file matches nothing: failed with the names, rc 1 ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 1 && $2 == *failed:* && $2 == *LS49AG95* ]]' _ "$RC" "$OUT"
+check "existing display file matches nothing: unchanged" \
+    bash -c '[[ "$(cat "$1")" == "Something else" ]]' _ "$(DISPLAY_PATH)"
+
+echo "modes: reserved name"
+fresh
+printf '[setup]\nhdr = off\n' > "$XDG_CONFIG_HOME/g9-mode/config"
+run list
+check "a mode named setup is rejected ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 1 && $2 == *"'"'"'setup'"'"' is a command"* ]]' _ "$RC" "$OUT"
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[[ $fail -eq 0 ]]

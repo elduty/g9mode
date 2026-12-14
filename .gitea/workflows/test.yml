@@ -23,6 +23,9 @@ jobs:
       - name: Shell tests
         run: bash tests/g9-mode.sh
 
+      - name: Setup tests
+        run: bash tests/g9-mode-setup.sh
+
       - name: Lua tests
         # The Hammerspoon module, with hs stubbed.
         run: |
