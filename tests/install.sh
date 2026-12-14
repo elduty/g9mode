@@ -171,6 +171,28 @@ fresh; run
 fresh; no_brew; run
 check "not installed, no brew: not opened" test "$(count open Hammerspoon)" -eq 0
 
+echo "install: hand-installed apps"
+fresh; installed BetterDisplay; installed Hammerspoon; run
+check "no cask install for apps already in the Applications folder" test "$(count brew 'install --cask')" -eq 0
+check "says ok for them ($OUT)" has "$OUT" "ok: betterdisplay"
+check "no failed: line" bash -c '[[ "$1" != *failed:* ]]' _ "$OUT"
+
+echo "install: relink fails"
+fresh; mkdir -p "$HOME/.local/bin"; ln -s "$ROOT/gone" "$(LINK_BIN)"
+printf '#!/bin/sh\nexit 1\n' > "$BIN/ln"; chmod +x "$BIN/ln"
+run
+check "failed: names the path ($OUT)" has "$OUT" "failed: could not link $(LINK_BIN)"
+check "no fixed: line for it" bash -c '[[ "$1" != *"fixed: replaced"* ]]' _ "$OUT"
+check "carries on to setup" test "$(count setup setup)" -eq 1
+
+echo "install: Hammerspoon will not quit"
+fresh; installed Hammerspoon; running Hammerspoon
+printf '#!/bin/sh\nexit 0\n' > "$BIN/osascript"; chmod +x "$BIN/osascript"
+G9T_SETUP_RC=1 run
+check "says it did not quit ($OUT)" has "$OUT" "did not quit"
+check "not opened" test "$(count open Hammerspoon)" -eq 0
+check "rc is setup's ($RC)" test "$RC" -eq 1
+
 echo "install: not macOS"
 fresh; printf '#!/bin/sh\necho Linux\n' > "$BIN/uname"
 run

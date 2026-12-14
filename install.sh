@@ -25,8 +25,17 @@ say() { printf '%s\n' "$*"; }
 # 1/2. Apps: install what is missing with Homebrew, or say what to install.
 # A failed install does not stop the rest.
 brew_install() { # <kind> <name> <brew install args...>
-    local kind="$1" name="$2"
+    local kind="$1" name="$2" app=""
     shift 2
+    case "$name" in
+        betterdisplay) app="BetterDisplay.app" ;;
+        hammerspoon) app="Hammerspoon.app" ;;
+    esac
+    # An app installed by hand counts: brew would refuse it ("already an App").
+    if [[ -n "$app" && -d "$APPS/$app" ]]; then
+        say "ok: $name is installed"
+        return
+    fi
     if [[ "$kind" == cask ]]; then
         brew list --cask "$name" > /dev/null 2>&1 && { say "ok: $name is installed"; return; }
     else
@@ -61,13 +70,20 @@ link() { # <target> <link path>
         elif [[ -e "$path" ]]; then
             say "todo: $path links to $cur, not $target; left alone"
         else
-            say "fixed: replaced $path (it pointed to $cur, which no longer exists)"
-            rm -f "$path" && ln -s "$target" "$path"
+            if rm -f "$path" && ln -s "$target" "$path"; then
+                say "fixed: replaced $path (it pointed to $cur, which no longer exists)"
+            else
+                say "failed: could not link $path to $target; continuing"
+            fi
         fi
     elif [[ -e "$path" ]]; then
         say "todo: $path is a file of yours; left alone (it should link to $target)"
     else
-        ln -s "$target" "$path" && say "fixed: linked $path"
+        if ln -s "$target" "$path"; then
+            say "fixed: linked $path"
+        else
+            say "failed: could not link $path to $target; continuing"
+        fi
     fi
 }
 link "$REPO/bin/g9-mode" "$HOME/.local/bin/g9-mode"
@@ -126,7 +142,11 @@ if [[ -d "$APPS/Hammerspoon.app" ]]; then
             waited=$((waited + 1))
         done
     fi
-    open -a Hammerspoon
+    if pgrep -x Hammerspoon > /dev/null 2>&1; then
+        say "todo: Hammerspoon did not quit; reload its config by hand to load g9-mode"
+    else
+        open -a Hammerspoon
+    fi
 fi
 
 exit "$rc"
