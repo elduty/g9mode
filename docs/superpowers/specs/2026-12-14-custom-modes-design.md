@@ -75,6 +75,7 @@ The `display` file (the monitor's BetterDisplay name) is unchanged.
 - Blank lines are ignored, and so are lines whose first non-blank character is `#`. A comment after a value is not allowed, as today.
 - `[name]` starts a mode. A name is `[a-z0-9][a-z0-9_-]*` and must be unique. The names `status`, `list`, `help` and anything starting with `-` are reserved.
 - `key = value` lines belong to the current mode. Spaces around `=` and at the ends of a line are trimmed, and CRLF is accepted. A key before any section is an error.
+- A value with a control character in it (a tab, for example) is an error. That keeps `g9-mode list` output, which is tab-separated, unambiguous.
 
 ### Keys, all optional
 
@@ -83,7 +84,7 @@ The `display` file (the monitor's BetterDisplay name) is unchanged.
 | `key` | one character, `A`–`Z` or `0`–`9` (stored upper case) | the hotkey, pressed with ctrl+alt+cmd. Two modes may not share a key. Without it, the mode is command-line only |
 | `hdr` | `on` / `off` | macOS HDR for the display |
 | `refresh` | an integer, 24–240 | refresh rate in Hz |
-| `profile` | a file name in `~/Library/ColorSync/Profiles`, or an absolute path | the ICC profile, assigned with protectSDRProfile. Not allowed with `hdr = on`, because macOS ignores ICC profiles in HDR |
+| `profile` | a bare file name (no `/`, not `.` or `..`), looked up in `~/Library/ColorSync/Profiles`, or an absolute path starting with `/` | the ICC profile, assigned with protectSDRProfile. Not allowed with `hdr = on`, because macOS ignores ICC profiles in HDR |
 | `rgb` | three integers, 0–100 | monitor RGB gains (VCP 0x16/0x18/0x1A) |
 | `brightness` | an integer, 0–100 | monitor brightness (VCP 0x10) |
 | `local_dimming` | `off` / `auto` / `low` / `high` | VCP 0xE7 = 0/1/2/3. Needs the firmware patch in `firmware/`; on stock firmware the write fails and the mode says to set it in the OSD |
@@ -92,7 +93,7 @@ Any other key is an error that names the line, the mode and the known keys.
 
 ### Validation
 
-The whole file is parsed and checked before anything is done, for every command:
+The whole file is parsed and checked before anything is done, for every command that uses modes (`<name>`, `list`, `help`):
 
 - syntax;
 - the value ranges in the table;
@@ -101,7 +102,7 @@ The whole file is parsed and checked before anything is done, for every command:
 
 When the command applies a mode, the profile file must also exist; that check applies only to the mode being run. An error exits 1 before any CLI call, naming the line and the problem.
 
-A missing config file is fine for `status`. Applying a mode or `list` without one says that no modes are defined and points to the README.
+`status` does not read the config, only the `display` file, so a broken config never blocks it. Applying a mode or `list` without a config file says that no modes are defined and points to the README.
 
 ## Commands
 
@@ -118,12 +119,12 @@ A missing config file is fine for `status`. Applying a mode or `list` without on
 
 ## Hammerspoon
 
-`hammerspoon/g9-mode.lua` runs `~/.local/bin/g9-mode list` once when it loads, synchronously, because loading happens at Hammerspoon start or on a config reload. It then binds ctrl+alt+cmd+key for each mode that has a key. To pick up an edited config, reload Hammerspoon. If `list` fails, an alert shows its error and no keys are bound. The pop-up behaviour after a key press is unchanged.
+`hammerspoon/g9-mode.lua` runs `~/.local/bin/g9-mode list` once when it loads (Hammerspoon start or a config reload), as an `hs.task`. When it answers, the module binds ctrl+alt+cmd+key for each mode that has a key. A timer kills the task if it hasn't answered in 5 seconds. An alert explains each failure, and no keys are bound: the script missing or not executable, a non-zero exit (with its error output), the timeout, and output lines that don't parse. To pick up an edited config, reload Hammerspoon. The pop-up behaviour after a key press is unchanged.
 
 ## Migration
 
 - The README replaces the old key list with the section format and the three example modes above.
-- The maintainer's dotfiles `.config/g9-mode/config` is rewritten to the new format in a dotfiles PR after this merges, and the submodule pointer moves forward. Until then the old dotfiles config would fail validation, so the two changes ship together: the g9mode merge first, then the dotfiles PR straight away.
+- The maintainer's dotfiles `.config/g9-mode/config` is rewritten to the new format in a dotfiles PR after this merges. Dotfiles pins g9mode to a commit, so the same PR moves the submodule pointer forward. A Mac therefore gets the new script and the new config in the same pull. There is no window where the old config meets the new parser.
 
 ## Tests
 
@@ -132,11 +133,12 @@ The current photo, work and play tests are ported to a fixture config holding th
 - a mode with only some keys, which sends only those calls;
 - a fourth custom mode;
 - `list` output;
-- every validation error: an unknown key, a bad value, a duplicate name or key, a reserved name, a key outside a section, and a profile together with `hdr = on`;
+- every validation error: an unknown key, a bad value, a duplicate name or key, a reserved name, a key outside a section, a profile together with `hdr = on`, a control character in a value, and a relative profile with `/` or `..`;
+- `status` working with a broken config;
 - a missing profile file;
 - comments and CRLF.
 
-The Lua module's binding logic gets a test with a stubbed `hs` and `list` output, run in the `nickblah/lua` container. Mutation-check the new parser and the binding loop.
+The Lua module's binding logic gets a test with a stubbed `hs` and `list` output, run in the `nickblah/lua` container. It covers the bindings, a non-zero exit, the timeout and unparseable lines. Mutation-check the new parser and the binding loop.
 
 ## Left to the builder
 
