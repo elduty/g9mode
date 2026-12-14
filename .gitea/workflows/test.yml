@@ -23,6 +23,12 @@ jobs:
       - name: Shell tests
         run: bash tests/g9-mode.sh
 
+      - name: Lua tests
+        # The Hammerspoon module, with hs stubbed.
+        run: |
+          command -v lua5.4 || { apt-get update -qq && apt-get install -y -qq lua5.4; }
+          lua5.4 tests/g9-mode-lua.test.lua
+
       - name: Python tests
         # The real-image test is skipped: no Samsung firmware in CI.
         run: python3 -B tests/patch_ld.test.py
