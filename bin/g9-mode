@@ -1,114 +1,171 @@
 #!/usr/bin/env bash
-# g9-mode: switch the Mac side of the Samsung Odyssey Neo G9 49" display modes.
+# g9-mode: switch a Samsung Odyssey Neo G9 49" between display modes you define.
 #
-#   g9-mode photo   HDR off, 120 Hz, G9-Photo.icc, then the Photo RGB gains and
-#                   brightness from the config, and Local Dimming Off
-#   g9-mode work    HDR off, 120 Hz, G9-Work.icc, then the Work RGB gains and
-#                   brightness, and Local Dimming Off (no G9-Work.icc: G9-Photo.icc
-#                   with Photo's RGB gains, at the Work brightness)
-#   g9-mode play    HDR on, 120 Hz, Local Dimming High; macOS picks the profile
-#   g9-mode status  print HDR, refresh rate, colour profile, brightness and RGB
-#
-# An ICC profile is only valid at the monitor RGB gains and brightness it was
-# measured at, so a mode sets those too, by DDC/CI (VCP 0x16/0x18/0x1A for
-# red/green/blue, 0x10 for brightness, on the OSD's own scale). Stock G9
-# firmware answers DDC only on HDMI; over DisplayPort the monitor needs the DP
-# DDC patch (github.com/zhubaohi/neo-g9-49-dp-ddcci). If a DDC write fails, the
-# mode still succeeds and says what to set by hand.
-#
-# Local Dimming: stock firmware has no DDC code for it, and its "Auto" still
-# dims SDR. The firmware patch in this repo (firmware/) turns the unused
-# engineering SET 0xE7 into Local Dimming: 0 Off, 1 Auto, 2 Low, 3 High, the
-# same call the OSD menu makes (write-only: there is no readback). With
-# local_dimming=patched in the config, SDR modes set Off and play sets High;
-# otherwise each mode says which Local Dimming to pick in the OSD.
+#   g9-mode <mode>   apply a mode from the config
+#   g9-mode list     one line per mode: name<TAB>hotkey<TAB>summary
+#   g9-mode status   print HDR, refresh rate, colour profile, brightness and RGB
 #
 # Configuration, in ${XDG_CONFIG_HOME:-~/.config}/g9-mode/:
 #   display  one line: the G9's name exactly as `betterdisplaycli get
 #            -identifiers` shows it (it may differ between Macs). Required.
-#   config   optional key=value lines; blank lines and # comments are ignored:
-#              photo_rgb=R G B        monitor RGB gains for Photo (0-100 each)
-#              photo_brightness=N     monitor brightness for Photo (0-100)
-#              work_rgb=R G B         the same for Work
-#              work_brightness=N
-#              local_dimming=patched|off   patched = the 0xE7 firmware patch
-#                                          is installed (default off)
-#            A value left out is not written, and the mode does not mention it.
-# Profiles live in ~/Library/ColorSync/Profiles as G9-Photo.icc and G9-Work.icc.
+#   config   the modes, one [section] each, with optional `key = value` lines:
+#              key = P              hotkey, pressed with ctrl+alt+cmd
+#              hdr = on|off         macOS HDR
+#              refresh = 120        refresh rate in Hz (24-240)
+#              profile = X.icc      ICC profile: a name in ~/Library/ColorSync/
+#                                   Profiles or an absolute path (not with hdr = on)
+#              rgb = R G B          monitor RGB gains, 0-100 each (DDC 0x16/0x18/0x1A)
+#              brightness = N       monitor backlight, 0-100 (BetterDisplay
+#                                   hardware brightness, so its slider follows)
+#              local_dimming = off|auto|low|high   needs the firmware patch in
+#                                   firmware/ (VCP 0xE7)
+#            A key left out is not touched. The file is parsed, never sourced,
+#            and validated as a whole before anything is changed.
+#
+# A mode applies, in order: HDR and refresh, a settle pause if it sets HDR, the
+# profile, then the monitor writes (RGB, brightness, Local Dimming). If a
+# monitor write fails, the mode still succeeds and says what to set by hand.
+#
+# Stock G9 firmware answers DDC only on HDMI; over DisplayPort the monitor needs
+# the DP DDC patch (github.com/zhubaohi/neo-g9-49-dp-ddcci). In BetterDisplay,
+# turn off Combined brightness and software video adjustments for the G9, or
+# brightness may be applied as software dimming over a calibrated profile.
 #
 # Needs BetterDisplay Pro running with CLI access enabled (Settings →
 # Integration), and its CLI (brew install waydabber/betterdisplay/betterdisplaycli).
-# Every mode runs at 120 Hz.
 
 set -uo pipefail
 
-REFRESH=120Hz
 PROFILES="$HOME/Library/ColorSync/Profiles"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/g9-mode"
 DISPLAY_FILE="$CONFIG_DIR/display"
 CONFIG="$CONFIG_DIR/config"
-# Pause between leaving HDR and applying the SDR profile: macOS reselects the
-# profile when HDR changes, so a profile applied in the same request can be
-# overwritten. Overridable for tests.
+# Pause after an HDR change: macOS reselects the profile when HDR changes, so a
+# profile applied in the same request can be overwritten. Overridable for tests.
 SETTLE="${G9_SETTLE:-2}"
+KNOWN_KEYS="key, hdr, refresh, profile, rgb, brightness, local_dimming"
 
 die() { printf 'g9-mode: %s\n' "$*" >&2; exit 1; }
-
-usage() {
-    printf 'usage: g9-mode photo|work|play|status\n' >&2
-    exit 2
-}
 
 # level <value>: succeed if it is a whole number from 0 to 100.
 level() { [[ "$1" =~ ^[0-9]{1,3}$ ]] && (( 10#$1 <= 100 )); }
 
-# Config values, empty when not set.
-PHOTO_RGB=() PHOTO_BRIGHTNESS="" WORK_RGB=() WORK_BRIGHTNESS="" LOCAL_DIMMING=off
+# Modes, as parallel arrays indexed by mode (bash 3.2 has no associative
+# arrays). An unset key is an empty string.
+MODE_NAME=() MODE_KEY=() MODE_HDR=() MODE_REFRESH=() MODE_PROFILE=()
+MODE_RGB=() MODE_BRIGHT=() MODE_LD=()
 
-# load_config: read $CONFIG as key=value lines. It is parsed, never sourced, and
-# anything it does not recognise is an error naming the line and key.
-load_config() {
-    [[ -e "$CONFIG" ]] || return 0
+# load_modes: read and validate the whole of $CONFIG, or die naming the line.
+load_modes() {
+    [[ -e "$CONFIG" ]] || die "no modes defined: create $CONFIG (see the README)"
     [[ -r "$CONFIG" ]] || die "cannot read $CONFIG"
-    local line key value n=0 rgb
-    while IFS= read -r line || [[ -n "$line" ]]; do
+    local line raw key value n=0 i=-1 j where
+    local -a rgb
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
         n=$((n + 1))
-        line="${line%$'\r'}"
-        line="${line#"${line%%[![:space:]]*}"}"
+        raw="${raw%$'\r'}"
+        line="${raw#"${raw%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         [[ -z "$line" || "$line" == \#* ]] && continue
-        [[ "$line" == *=* ]] || die "$CONFIG line $n: expected key=value, got '$line'"
+        where="$CONFIG line $n"
+        if [[ "$line" == \[* ]]; then
+            [[ "${line: -1}" == "]" ]] || die "$where: expected [name], got '$line'"
+            key="${line#[}" key="${key%]}"
+            [[ "$key" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "$where: mode name '$key' must be lower-case letters, digits, - and _"
+            case "$key" in status|list|help) die "$where: '$key' is a command, not a mode name" ;; esac
+            for (( j = 0; j <= i; j++ )); do
+                [[ "${MODE_NAME[j]}" == "$key" ]] && die "$where: duplicate mode '$key'"
+            done
+            i=$((i + 1))
+            MODE_NAME[i]="$key" MODE_KEY[i]="" MODE_HDR[i]="" MODE_REFRESH[i]=""
+            MODE_PROFILE[i]="" MODE_RGB[i]="" MODE_BRIGHT[i]="" MODE_LD[i]=""
+            continue
+        fi
+        [[ "$line" == *=* ]] || die "$where: expected key = value, got '$line'"
+        (( i >= 0 )) || die "$where: '$line' is outside a section; start a mode with [name]"
         key="${line%%=*}" value="${line#*=}"
         key="${key%"${key##*[![:space:]]}"}"
         value="${value#"${value%%[![:space:]]*}"}"
+        [[ "$value" == *[[:cntrl:]]* ]] && die "$where: $key has a control character in its value"
+        where="$where ([${MODE_NAME[i]}])"
         case "$key" in
-            photo_rgb|work_rgb)
+            key)
+                [[ "$value" =~ ^[A-Za-z0-9]$ ]] || die "$where: key must be one letter or digit"
+                value="$(printf '%s' "$value" | tr '[:lower:]' '[:upper:]')"
+                for (( j = 0; j < i; j++ )); do
+                    [[ "${MODE_KEY[j]}" == "$value" ]] && die "$where: duplicate key $value (also [${MODE_NAME[j]}])"
+                done
+                MODE_KEY[i]="$value"
+                ;;
+            hdr)
+                [[ "$value" == on || "$value" == off ]] || die "$where: hdr must be on or off"
+                MODE_HDR[i]="$value"
+                ;;
+            refresh)
+                if ! [[ "$value" =~ ^[0-9]{2,3}$ ]] || (( 10#$value < 24 || 10#$value > 240 )); then
+                    die "$where: refresh must be a whole number of Hz from 24 to 240"
+                fi
+                MODE_REFRESH[i]="$((10#$value))"
+                ;;
+            profile)
+                if [[ "$value" != /* ]] && [[ -z "$value" || "$value" == */* || "$value" == . || "$value" == .. ]]; then
+                    die "$where: profile must be a file name in $PROFILES or an absolute path"
+                fi
+                MODE_PROFILE[i]="$value"
+                ;;
+            rgb)
                 read -r -a rgb <<< "$value"
                 if [[ ${#rgb[@]} -ne 3 ]] || ! level "${rgb[0]}" || ! level "${rgb[1]}" || ! level "${rgb[2]}"; then
-                    die "$CONFIG line $n: $key must be three numbers from 0 to 100, like '$key=50 50 50'"
+                    die "$where: rgb must be three numbers from 0 to 100, like 'rgb = 50 50 50'"
                 fi
-                rgb=("$((10#${rgb[0]}))" "$((10#${rgb[1]}))" "$((10#${rgb[2]}))")
-                if [[ "$key" == photo_rgb ]]; then PHOTO_RGB=("${rgb[@]}"); else WORK_RGB=("${rgb[@]}"); fi
+                MODE_RGB[i]="$((10#${rgb[0]})) $((10#${rgb[1]})) $((10#${rgb[2]}))"
                 ;;
-            photo_brightness|work_brightness)
-                level "$value" || die "$CONFIG line $n: $key must be a number from 0 to 100"
-                if [[ "$key" == photo_brightness ]]; then
-                    PHOTO_BRIGHTNESS="$((10#$value))"
-                else
-                    WORK_BRIGHTNESS="$((10#$value))"
-                fi
+            brightness)
+                level "$value" || die "$where: brightness must be a number from 0 to 100"
+                MODE_BRIGHT[i]="$((10#$value))"
                 ;;
             local_dimming)
                 case "$value" in
-                    patched|off) LOCAL_DIMMING="$value" ;;
-                    *) die "$CONFIG line $n: local_dimming must be 'patched' or 'off'" ;;
+                    off|auto|low|high) MODE_LD[i]="$value" ;;
+                    *) die "$where: local_dimming must be off, auto, low or high" ;;
                 esac
                 ;;
             *)
-                die "$CONFIG line $n: unknown key '$key' (known: photo_rgb, photo_brightness, work_rgb, work_brightness, local_dimming)"
+                die "$where: unknown key '$key' (known: $KNOWN_KEYS)"
                 ;;
         esac
+        if [[ "${MODE_HDR[i]}" == on && -n "${MODE_PROFILE[i]}" ]]; then
+            die "$where: a profile can't be used with hdr = on (macOS ignores ICC profiles in HDR)"
+        fi
     done < "$CONFIG"
+}
+
+# mode_index <name>: print the mode's index, or return 1.
+mode_index() {
+    local j
+    for (( j = 0; j < ${#MODE_NAME[@]}; j++ )); do
+        [[ "${MODE_NAME[j]}" == "$1" ]] && { printf '%s' "$j"; return 0; }
+    done
+    return 1
+}
+
+# ld_label <off|auto|low|high>: "Off", "Auto", "Low", "High".
+ld_label() { printf '%s%s' "$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]')" "${1:1}"; }
+
+# mode_summary <i>: what the mode sets, as one line.
+mode_summary() {
+    local i="$1" r s k
+    local -a parts=()
+    [[ -n "${MODE_HDR[i]}" ]] && parts+=("HDR ${MODE_HDR[i]}")
+    [[ -n "${MODE_REFRESH[i]}" ]] && parts+=("${MODE_REFRESH[i]}Hz")
+    [[ -n "${MODE_PROFILE[i]}" ]] && parts+=("${MODE_PROFILE[i]##*/}")
+    if [[ -n "${MODE_RGB[i]}" ]]; then r="${MODE_RGB[i]}"; parts+=("RGB ${r// //}"); fi
+    [[ -n "${MODE_BRIGHT[i]}" ]] && parts+=("brightness ${MODE_BRIGHT[i]}")
+    [[ -n "${MODE_LD[i]}" ]] && parts+=("Local Dimming $(ld_label "${MODE_LD[i]}")")
+    if (( ${#parts[@]} == 0 )); then printf 'nothing to set'; return; fi
+    s="${parts[0]}"
+    for (( k = 1; k < ${#parts[@]}; k++ )); do s+=", ${parts[k]}"; done
+    printf '%s' "$s"
 }
 
 # and_list <items...>: "a", "a and b", "a, b and c".
@@ -122,9 +179,30 @@ and_list() {
     printf '%s' "$out"
 }
 
+usage() {
+    printf 'usage: g9-mode <mode>|list|status\n' >&2
+    if (( ${#MODE_NAME[@]} )); then
+        printf 'modes: %s\n' "${MODE_NAME[*]}" >&2
+    fi
+    exit 2
+}
+
 [[ $# -eq 1 ]] || usage
-mode="$1"
-case "$mode" in photo|work|play|status) ;; *) usage ;; esac
+command="$1"
+idx=""
+case "$command" in
+    status) ;;
+    list|help) load_modes ;;
+    *) load_modes; idx="$(mode_index "$command")" || usage ;;
+esac
+
+if [[ "$command" == help ]]; then usage; fi
+if [[ "$command" == list ]]; then
+    for (( j = 0; j < ${#MODE_NAME[@]}; j++ )); do
+        printf '%s\t%s\t%s\n' "${MODE_NAME[j]}" "${MODE_KEY[j]}" "$(mode_summary "$j")"
+    done
+    exit 0
+fi
 
 [[ "$(uname -s)" == "Darwin" ]] || die "macOS only"
 
@@ -144,90 +222,66 @@ display=""
 [[ -r "$DISPLAY_FILE" ]] && IFS= read -r display < "$DISPLAY_FILE"
 [[ -n "$display" ]] || die "no display name in $DISPLAY_FILE: run 'betterdisplaycli get -identifiers' and put the G9's name there"
 
-load_config
-
 bd() { "$CLI" "$1" "-name=$display" "${@:2}"; }
 
-# sdr_mode <profile file> <brightness or ""> [<red> <green> <blue>]: leave HDR
-# at 120 Hz, apply and protect the profile, then set whichever of the
-# monitor's RGB gains and brightness are configured, and with the firmware
-# patch turn Local Dimming off. Every DDC write is tried even if one fails.
-# Sets $settings and $monitor for the mode's message.
-sdr_mode() {
-    local icc="$PROFILES/$1" brightness="$2" ok=1 s
-    local -a applied=() hand=() notes=()
-    bd set -hdr=off "-refreshRate=$REFRESH" || die "BetterDisplay could not turn HDR off / set $REFRESH (is it running with CLI access on?)"
-    sleep "$SETTLE"
-    bd set "-colorProfileURL=file://$icc" -protectSDRProfile=on || die "BetterDisplay could not apply $1"
-    if [[ $# -ge 5 ]]; then
-        bd set -ddc -vcp=0x16 "-value=$3" || ok=0
-        bd set -ddc -vcp=0x18 "-value=$4" || ok=0
-        bd set -ddc -vcp=0x1A "-value=$5" || ok=0
-        applied+=("RGB $3/$4/$5") hand+=("RGB $3/$4/$5")
+# apply_mode <i>: apply one mode in the fixed order and print the result.
+apply_mode() {
+    local i="$1" name="${MODE_NAME[$1]}" icc="" ok=1 r g b ld=0
+    local -a args=() hand=()
+    if [[ -n "${MODE_PROFILE[i]}" ]]; then
+        icc="${MODE_PROFILE[i]}"
+        [[ "$icc" == /* ]] || icc="$PROFILES/$icc"
+        [[ -f "$icc" ]] || die "[$name]: missing profile $icc"
     fi
-    if [[ -n "$brightness" ]]; then
-        bd set -ddc -vcp=0x10 "-value=$brightness" || ok=0
-        applied+=("brightness $brightness") hand+=("Brightness $brightness")
+    [[ -n "${MODE_HDR[i]}" ]] && args+=("-hdr=${MODE_HDR[i]}")
+    [[ -n "${MODE_REFRESH[i]}" ]] && args+=("-refreshRate=${MODE_REFRESH[i]}Hz")
+    if (( ${#args[@]} )); then
+        bd set "${args[@]}" || die "[$name]: BetterDisplay could not set ${args[*]} (is it running with CLI access on?)"
     fi
-    if [[ "$LOCAL_DIMMING" == patched ]]; then
-        bd set -ddc -vcp=0xE7 -value=0 || ok=0
-        applied+=("Local Dimming Off") hand+=("Local Dimming Off")
+    [[ -n "${MODE_HDR[i]}" ]] && sleep "$SETTLE"
+    if [[ -n "$icc" ]]; then
+        bd set "-colorProfileURL=file://$icc" -protectSDRProfile=on || die "[$name]: BetterDisplay could not apply ${icc##*/}"
+    fi
+    # Every monitor write is tried even if an earlier one failed.
+    if [[ -n "${MODE_RGB[i]}" ]]; then
+        local rgb_ok=1
+        read -r r g b <<< "${MODE_RGB[i]}"
+        bd set -ddc -vcp=0x16 "-value=$r" || rgb_ok=0
+        bd set -ddc -vcp=0x18 "-value=$g" || rgb_ok=0
+        bd set -ddc -vcp=0x1A "-value=$b" || rgb_ok=0
+        (( rgb_ok )) || { ok=0; hand+=("RGB $r/$g/$b"); }
+    fi
+    if [[ -n "${MODE_BRIGHT[i]}" ]]; then
+        bd set "-hardwareBrightness=${MODE_BRIGHT[i]}%" || { ok=0; hand+=("Brightness ${MODE_BRIGHT[i]}"); }
+    fi
+    if [[ -n "${MODE_LD[i]}" ]]; then
+        case "${MODE_LD[i]}" in off) ld=0 ;; auto) ld=1 ;; low) ld=2 ;; high) ld=3 ;; esac
+        bd set -ddc -vcp=0xE7 "-value=$ld" || { ok=0; hand+=("Local Dimming $(ld_label "${MODE_LD[i]}")"); }
+    fi
+    if (( ok )); then
+        printf '%s: %s.\n' "$name" "$(mode_summary "$i")"
     else
-        notes+=("set Local Dimming Off in the OSD")
-    fi
-    settings=""
-    for s in ${applied[@]+"${applied[@]}"}; do settings+=", $s"; done
-    (( ok )) || notes=("set $(and_list "${hand[@]}") by hand (DDC failed)" ${notes[@]+"${notes[@]}"})
-    monitor=""
-    if (( ${#notes[@]} )); then
-        monitor=" Monitor: ${notes[0]}"
-        (( ${#notes[@]} > 1 )) && monitor+="; ${notes[1]}"
+        printf '%s: %s. Monitor: set %s by hand (DDC failed)\n' "$name" "$(mode_summary "$i")" "$(and_list "${hand[@]}")"
     fi
 }
 
-case "$mode" in
-    photo)
-        [[ -f "$PROFILES/G9-Photo.icc" ]] || die "missing $PROFILES/G9-Photo.icc: calibrate first"
-        sdr_mode G9-Photo.icc "$PHOTO_BRIGHTNESS" ${PHOTO_RGB[@]+"${PHOTO_RGB[@]}"}
-        echo "Photo: G9-Photo.icc, HDR off, $REFRESH$settings.$monitor"
-        ;;
-    work)
-        if [[ -f "$PROFILES/G9-Work.icc" ]]; then
-            icc=G9-Work.icc rgb=(${WORK_RGB[@]+"${WORK_RGB[@]}"})
-        elif [[ -f "$PROFILES/G9-Photo.icc" ]]; then
-            # The Photo profile is only valid at Photo's RGB gains.
-            icc=G9-Photo.icc rgb=(${PHOTO_RGB[@]+"${PHOTO_RGB[@]}"})
-        else
-            die "missing $PROFILES/G9-Work.icc and G9-Photo.icc: calibrate first"
-        fi
-        sdr_mode "$icc" "$WORK_BRIGHTNESS" ${rgb[@]+"${rgb[@]}"}
-        echo "Work: $icc, HDR off, $REFRESH$settings.$monitor"
-        ;;
-    play)
-        bd set -hdr=on "-refreshRate=$REFRESH" || die "BetterDisplay could not turn HDR on / set $REFRESH (is it running with CLI access on?)"
-        if [[ "$LOCAL_DIMMING" != patched ]]; then
-            echo "Play: HDR on, $REFRESH. Monitor: set Local Dimming High in the OSD"
-        elif bd set -ddc -vcp=0xE7 -value=3; then
-            echo "Play: HDR on, $REFRESH, Local Dimming High."
-        else
-            echo "Play: HDR on, $REFRESH. Monitor: set Local Dimming High by hand (DDC failed)"
-        fi
-        ;;
-    status)
-        # Read into variables first: a failure inside printf's $(...) would be
-        # swallowed, and status exists to surface exactly that misconfiguration.
-        hint="(is BetterDisplay running with CLI access on, and is the display name right?)"
-        hdr="$(bd get -hdr)" || die "could not read HDR $hint"
-        rate="$(bd get -refreshRate)" || die "could not read the refresh rate $hint"
-        profile="$(bd get -colorProfileURL)" || die "could not read the colour profile $hint"
-        # The monitor values are optional: without DDC (for example over
-        # DisplayPort on stock firmware) the reads fail.
-        if brightness="$(bd get -ddc -vcp=0x10)" && red="$(bd get -ddc -vcp=0x16)" \
-            && green="$(bd get -ddc -vcp=0x18)" && blue="$(bd get -ddc -vcp=0x1A)"; then
-            rgb_now="$red/$green/$blue"
-        else
-            brightness="unavailable (no DDC)" rgb_now="unavailable (no DDC)"
-        fi
-        printf 'HDR: %s\nRefresh: %s\nProfile: %s\nBrightness: %s\nRGB: %s\n' "$hdr" "$rate" "$profile" "$brightness" "$rgb_now"
-        ;;
-esac
+if [[ "$command" != status ]]; then
+    apply_mode "$idx"
+    exit 0
+fi
+
+# status. Read into variables first: a failure inside printf's $(...) would be
+# swallowed, and status exists to surface exactly that misconfiguration.
+hint="(is BetterDisplay running with CLI access on, and is the display name right?)"
+hdr="$(bd get -hdr)" || die "could not read HDR $hint"
+rate="$(bd get -refreshRate)" || die "could not read the refresh rate $hint"
+profile="$(bd get -colorProfileURL)" || die "could not read the colour profile $hint"
+# The monitor values are optional: without DDC (for example over DisplayPort on
+# stock firmware) the reads fail.
+if brightness="$(bd get -ddc -vcp=0x10)" && red="$(bd get -ddc -vcp=0x16)" \
+    && green="$(bd get -ddc -vcp=0x18)" && blue="$(bd get -ddc -vcp=0x1A)"; then
+    rgb_now="$red/$green/$blue"
+else
+    brightness="unavailable (no DDC)" rgb_now="unavailable (no DDC)"
+fi
+printf 'HDR: %s\nRefresh: %s\nProfile: %s\nBrightness: %s\nRGB: %s\n' "$hdr" "$rate" "$profile" "$brightness" "$rgb_now"
