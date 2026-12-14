@@ -484,10 +484,12 @@ STARTER
     local -a missing=()
     [[ -d "$app" ]] || missing+=("$app")
     [[ -e "$hs/g9-mode.lua" ]] || missing+=("$hs/g9-mode.lua")
-    grep -Eq "require[[:space:](]+[\"']g9-mode[\"']" "$hs/init.lua" 2>/dev/null \
+    grep -Eq "^[[:space:]]*require[[:space:](]+[\"']g9-mode[\"']" "$hs/init.lua" 2>/dev/null \
         || missing+=("a require of g9-mode in $hs/init.lua")
     if (( ${#missing[@]} )); then
-        say todo: "hotkeys are not set up, missing: $(IFS=,; printf '%s' "${missing[*]}" | sed 's/,/, /g'); ./install.sh sets them up"
+        local m list=""
+        for m in "${missing[@]}"; do list="${list:+$list, }$m"; done
+        say todo: "hotkeys are not set up, missing: $list; ./install.sh sets them up"
     else
         say ok: "hotkeys are wired (Hammerspoon, g9-mode.lua, init.lua)"
     fi

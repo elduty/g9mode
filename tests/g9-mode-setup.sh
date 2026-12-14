@@ -269,6 +269,9 @@ check "no g9-mode.lua: todo: naming it and install.sh" bash -c '[[ $1 == *todo:*
 fresh; full_fixture; printf -- '-- nothing\n' > "$HOME/.hammerspoon/init.lua"
 run setup
 check "init.lua without the require: todo: naming init.lua and install.sh" bash -c '[[ $1 == *todo:*init.lua*install.sh* ]]' _ "$OUT"
+fresh; full_fixture; printf -- '-- require("g9-mode")\n' > "$HOME/.hammerspoon/init.lua"
+run setup
+check "commented-out require: todo: naming init.lua" bash -c '[[ $1 == *todo:*init.lua* ]]' _ "$OUT"
 fresh; full_fixture; rm -f "$HOME/.hammerspoon/init.lua"
 run setup
 check "no init.lua: todo: naming init.lua" bash -c '[[ $1 == *todo:*init.lua* ]]' _ "$OUT"
