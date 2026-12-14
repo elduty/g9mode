@@ -24,6 +24,7 @@ bad() { printf '  FAIL: %s\n' "$1"; fail=$((fail + 1)); }
 # check <name> <command...>: PASS if the command succeeds, FAIL otherwise.
 check() { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 has() { [[ "$1" == *"$2"* ]]; }
+lacks() { [[ "$1" != *"$2"* ]]; }
 
 BIN="$ROOT/bin"
 LOGS="$ROOT/logs"
@@ -216,10 +217,17 @@ fresh; full_fixture
 run setup
 check "starter config written: fixed: and reload Hammerspoon ($OUT)" \
     bash -c '[[ $1 == *fixed:*"reload Hammerspoon"* ]]' _ "$OUT"
+check "starter config written: the closing list mentions the starter modes ($OUT)" has "$OUT" "the starter modes set only HDR and refresh"
 run list
 check "starter config: list prints both modes ($RC: $OUT)" \
     bash -c '[[ $1 -eq 0 && "$2" == "$(printf "sdr\tctrl+alt+cmd+S\tHDR off, 120Hz\nhdr\tctrl+alt+cmd+H\tHDR on, 120Hz")" ]]' _ "$RC" "$OUT"
 check "starter config points to the README" bash -c 'grep -q "README" "$1"' _ "$(CONFIG_PATH)"
+
+fresh; full_fixture
+printf '[mine]\nkey = M\nhdr = off\n' > "$(CONFIG_PATH)"
+run setup
+check "own config: the closing list still says to calibrate ($OUT)" has "$OUT" "calibrate"
+check "own config: the closing list doesn't mention starter modes ($OUT)" lacks "$OUT" "starter modes"
 
 fresh; full_fixture
 cat > "$(CONFIG_PATH)" <<'CFG'

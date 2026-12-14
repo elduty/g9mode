@@ -300,6 +300,7 @@ tag_for() {
 
 SETUP_FAILED=0
 SETUP_TODO=()
+STARTER_WRITTEN=0
 
 # say <prefix> <text>: print one setup line; failed: marks the run failed and
 # todo: joins the closing list.
@@ -316,8 +317,12 @@ setup_finish() {
     local item
     printf '\nStill to do by hand:\n'
     for item in ${SETUP_TODO[@]+"${SETUP_TODO[@]}"}; do printf '  - %s\n' "$item"; done
-    printf '  - %s\n' "give Hammerspoon's Accessibility permission (System Settings → Privacy & Security → Accessibility)" \
-        "calibrate your own profiles and values in the config; the starter modes set only HDR and refresh"
+    printf '  - %s\n' "give Hammerspoon's Accessibility permission (System Settings → Privacy & Security → Accessibility)"
+    if (( STARTER_WRITTEN )); then
+        printf '  - %s\n' "calibrate your own profiles and values in the config; the starter modes set only HDR and refresh"
+    else
+        printf '  - %s\n' "calibrate your own profiles and values in the config, if you haven't"
+    fi
     exit "$SETUP_FAILED"
 }
 
@@ -498,6 +503,7 @@ hdr = on
 refresh = 120
 STARTER
     then
+        STARTER_WRITTEN=1
         say fixed: "wrote the starter config $CONFIG; reload Hammerspoon's config to bind its hotkeys"
     else
         say failed: "could not write $CONFIG"
