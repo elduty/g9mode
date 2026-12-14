@@ -59,7 +59,7 @@ MODE_RGB=() MODE_BRIGHT=() MODE_LD=()
 load_modes() {
     [[ -e "$CONFIG" ]] || die "no modes defined: create $CONFIG (see the README)"
     [[ -r "$CONFIG" ]] || die "cannot read $CONFIG"
-    local line raw key value n=0 i=-1 j where
+    local line raw key value n=0 i=-1 j where seen=""
     local -a rgb
     while IFS= read -r raw || [[ -n "$raw" ]]; do
         n=$((n + 1))
@@ -79,6 +79,7 @@ load_modes() {
             i=$((i + 1))
             MODE_NAME[i]="$key" MODE_KEY[i]="" MODE_HDR[i]="" MODE_REFRESH[i]=""
             MODE_PROFILE[i]="" MODE_RGB[i]="" MODE_BRIGHT[i]="" MODE_LD[i]=""
+            seen=" "
             continue
         fi
         [[ "$line" == *=* ]] || die "$where: expected key = value, got '$line'"
@@ -88,6 +89,8 @@ load_modes() {
         value="${value#"${value%%[![:space:]]*}"}"
         [[ "$value" == *[[:cntrl:]]* ]] && die "$where: $key has a control character in its value"
         where="$where ([${MODE_NAME[i]}])"
+        [[ "$seen" == *" $key "* ]] && die "$where: $key set twice in this mode"
+        seen+="$key "
         case "$key" in
             key)
                 [[ "$value" =~ ^[A-Za-z0-9]$ ]] || die "$where: key must be one letter or digit"
@@ -168,6 +171,21 @@ mode_summary() {
     printf '%s' "$s"
 }
 
+# url_path <path>: percent-encode a file path for a file:// URL, byte by byte,
+# keeping / and the RFC 3986 unreserved characters.
+url_path() {
+    local LC_ALL=C s="$1" out="" c k
+    for (( k = 0; k < ${#s}; k++ )); do
+        c="${s:k:1}"
+        case "$c" in
+            [A-Za-z0-9/._~-]) out+="$c" ;;
+            # Mask to one byte: bash 3.2 reads bytes above 127 as negative.
+            *) out+="$(printf '%%%02X' "$(( $(printf '%d' "'$c") & 255 ))")" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
 # and_list <items...>: "a", "a and b", "a, b and c".
 and_list() {
     local out="" i
@@ -187,8 +205,8 @@ usage() {
     exit 2
 }
 
-[[ $# -eq 1 ]] || usage
-command="$1"
+[[ $# -le 1 ]] || usage
+command="${1:-help}"
 idx=""
 case "$command" in
     status) ;;
@@ -240,7 +258,7 @@ apply_mode() {
     fi
     [[ -n "${MODE_HDR[i]}" ]] && sleep "$SETTLE"
     if [[ -n "$icc" ]]; then
-        bd set "-colorProfileURL=file://$icc" -protectSDRProfile=on || die "[$name]: BetterDisplay could not apply ${icc##*/}"
+        bd set "-colorProfileURL=file://$(url_path "$icc")" -protectSDRProfile=on || die "[$name]: BetterDisplay could not apply ${icc##*/}"
     fi
     # Every monitor write is tried even if an earlier one failed.
     if [[ -n "${MODE_RGB[i]}" ]]; then

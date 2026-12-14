@@ -109,6 +109,7 @@ setup; printf '[a]\r\nkey = Q\r\nbrightness = 7' > "$XDG_CONFIG_HOME/g9-mode/con
 run list
 check "CRLF lines and no final newline parse (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 check "the CRLF value is read cleanly" [ "$(printf '%s\n' "$OUT" | cut -f1,2)" == "$(printf 'a\tQ')" ]
+check "the last line without a newline is read ($OUT)" [ "$OUT" == "$(printf 'a\tQ\tbrightness 7')" ]
 
 setup; config "[nokey]" "brightness = 5"
 run list
@@ -147,6 +148,8 @@ rejects "profile .." "profile" "[a]" "profile = .."
 rejects "profile ." "profile" "[a]" "profile = ."
 rejects "a profile together with hdr = on" "hdr" "[play]" "hdr = on" "profile = X.icc"
 rejects "a line without =" "line 2" "[a]" "brightness"
+rejects "a setting repeated in one mode" "set twice" "[a]" "brightness = 20" "brightness = 30"
+rejects "a second key line in one mode" "set twice" "[a]" "key = P" "key = Q"
 setup; printf '[a]\nbrightness = 2\t4\n' > "$XDG_CONFIG_HOME/g9-mode/config"
 run list
 check "a control character in a value is rejected ($OUT)" has "$OUT" "control character"
@@ -235,6 +238,13 @@ expect_log "an absolute profile path is used as is" \
     "set -name=$D -colorProfileURL=file://$ROOT/abs/X.icc -protectSDRProfile=on"
 
 setup
+run
+check "no argument exits 2 (rc=$RC)" [ "$RC" -eq 2 ]
+check "no argument prints usage and the defined modes ($OUT)" has "$OUT" "modes: photo work play"
+run help
+check "help prints usage and the defined modes ($OUT)" has "$OUT" "modes: photo work play"
+
+setup
 run nosuchmode
 check "an unknown mode exits 2 (rc=$RC)" [ "$RC" -eq 2 ]
 check "an unknown mode prints usage ($OUT)" has "$OUT" "usage"
@@ -251,6 +261,22 @@ check "a mode without hdr does not pause" [ ! -e "$ROOT/sleep.log" ]
 setup; config "[r]" "refresh = 60"
 run r
 check "a refresh-only mode does not pause" [ ! -e "$ROOT/sleep.log" ]
+
+setup; mkdir -p "$ROOT/My Profiles"; : > "$ROOT/My Profiles/DisplayCAL #1 50%?.icc"; config "[cal]" "profile = $ROOT/My Profiles/DisplayCAL #1 50%?.icc"
+run cal
+check "a profile path with spaces, #, % and ? is applied (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+expect_log "the profile URL is percent-encoded" \
+    "set -name=$D -colorProfileURL=file://$ROOT/My%20Profiles/DisplayCAL%20%231%2050%25%3F.icc -protectSDRProfile=on"
+
+setup; : > "$PROF/G9 Photo.icc"; config "[sp]" "profile = G9 Photo.icc"
+run sp
+expect_log "a bare profile name with a space is encoded too" \
+    "set -name=$D -colorProfileURL=file://$PROF/G9%20Photo.icc -protectSDRProfile=on"
+
+setup; : > "$PROF/Écran é.icc"; config "[utf]" "profile = Écran é.icc"
+run utf
+expect_log "a non-ASCII profile name is encoded as UTF-8 bytes" \
+    "set -name=$D -colorProfileURL=file://$PROF/%C3%89cran%20%C3%A9.icc -protectSDRProfile=on"
 
 echo "failures"
 setup Darwin 0 4; profile G9-Photo.icc
