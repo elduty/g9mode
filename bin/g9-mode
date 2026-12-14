@@ -4,9 +4,10 @@
 #   g9-mode <mode>   apply a mode from the config
 #   g9-mode list     one line per mode: name<TAB>hotkey<TAB>summary
 #   g9-mode status   print HDR, refresh rate, colour profile, brightness and RGB
-#   g9-mode setup    first-run checks: BetterDisplay's CLI, the display file; each
-#                    step prints ok:, fixed:, todo: or failed:, and exit 1 means
-#                    some step failed
+#   g9-mode setup    first-run checks: BetterDisplay's CLI, the display file,
+#                    BetterDisplay's brightness settings, the config, DDC and the
+#                    hotkeys; each step prints ok:, fixed:, todo: or failed:, and
+#                    exit 1 means some step failed
 #
 # Configuration, in ${XDG_CONFIG_HOME:-~/.config}/g9-mode/:
 #   display  one line: the G9's name exactly as `betterdisplaycli get
@@ -311,10 +312,10 @@ say() {
 # setup_finish: print the closing list and exit 1 if any step failed, else 0.
 setup_finish() {
     local item
-    if (( ${#SETUP_TODO[@]} )); then
-        printf '\nStill to do by hand:\n'
-        for item in "${SETUP_TODO[@]}"; do printf '  - %s\n' "$item"; done
-    fi
+    printf '\nStill to do by hand:\n'
+    for item in ${SETUP_TODO[@]+"${SETUP_TODO[@]}"}; do printf '  - %s\n' "$item"; done
+    printf '  - %s\n' "give Hammerspoon's Accessibility permission (System Settings → Privacy & Security → Accessibility)" \
+        "calibrate your own profiles and values in the config; the starter modes set only HDR and refresh"
     exit "$SETUP_FAILED"
 }
 
@@ -433,8 +434,11 @@ setup_cmd() {
         fi
         for key in allowCombinedBrightness allowSoftwareAdjustments; do
             if ! defaults write "$BD_DOMAIN" "$key@Display:$tag" -bool false; then
-                relaunch_bd
-                say failed: "could not write $key"
+                if relaunch_bd; then
+                    say failed: "could not write $key"
+                else
+                    say failed: "could not write $key, and BetterDisplay could not be restarted (start it by hand)"
+                fi
                 setup_finish
             fi
         done
@@ -444,6 +448,48 @@ setup_cmd() {
             say failed: "BetterDisplay was restarted but its CLI does not answer; check Settings → Integration"
             setup_finish
         fi
+    fi
+
+    # 4. The config: a starter with two modes that need no calibration.
+    if [[ -e "$CONFIG" ]]; then
+        say ok: "$CONFIG exists (its contents are not checked here)"
+    elif mkdir -p "$CONFIG_DIR" && cat > "$CONFIG" <<'STARTER'
+# Your modes: see the Configure section of the README for every setting.
+[sdr]
+key = S
+hdr = off
+refresh = 120
+
+[hdr]
+key = H
+hdr = on
+refresh = 120
+STARTER
+    then
+        say fixed: "wrote the starter config $CONFIG; reload Hammerspoon's config to bind its hotkeys"
+    else
+        say failed: "could not write $CONFIG"
+        setup_finish
+    fi
+
+    # 5. DDC. A failure is not fatal: modes still set HDR, refresh and profile.
+    if "$CLI" get -name="$current" -hardwareBrightness >/dev/null 2>&1; then
+        say ok: "the monitor answers DDC"
+    else
+        say todo: "the monitor doesn't answer DDC: over DisplayPort it needs the firmware patch (see README)"
+    fi
+
+    # 6. Hotkeys: Hammerspoon, the module and the require line.
+    local hs="$HOME/.hammerspoon" app="${G9_APPLICATIONS:-/Applications}/Hammerspoon.app"
+    local -a missing=()
+    [[ -d "$app" ]] || missing+=("$app")
+    [[ -e "$hs/g9-mode.lua" ]] || missing+=("$hs/g9-mode.lua")
+    grep -Eq "require[[:space:](]+[\"']g9-mode[\"']" "$hs/init.lua" 2>/dev/null \
+        || missing+=("a require of g9-mode in $hs/init.lua")
+    if (( ${#missing[@]} )); then
+        say todo: "hotkeys are not set up, missing: $(IFS=,; printf '%s' "${missing[*]}" | sed 's/,/, /g'); ./install.sh sets them up"
+    else
+        say ok: "hotkeys are wired (Hammerspoon, g9-mode.lua, init.lua)"
     fi
 
     setup_finish

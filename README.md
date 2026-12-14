@@ -43,7 +43,7 @@ Everything lives in `~/.config/g9-mode/` (or `$XDG_CONFIG_HOME/g9-mode/`).
 betterdisplaycli get -identifiers
 ```
 
-`config`: your modes. Each `[name]` starts a mode (lower-case letters, digits, `-` and `_`), followed by any of these settings:
+`config`: your modes. Each `[name]` starts a mode (lower-case letters, digits, `-` and `_`; `status`, `list`, `help` and `setup` are commands, so a mode named `setup` fails to load with an error naming the line: rename it), followed by any of these settings:
 
 | Setting | Values | What it does |
 | --- | --- | --- |
@@ -105,6 +105,7 @@ Write those values into the mode's `brightness` and `rgb`.
 
 - Press a mode's hotkey (ctrl+alt+cmd plus its `key`, or the combination you gave it), or run `g9-mode <mode>`. Each shows a one-line result. If a monitor write fails, the mode still applies HDR, refresh rate and profile, and says what to set by hand in the OSD.
 - `g9-mode list` prints the modes, their keys and what each sets.
+- `g9-mode setup` checks a new install: BetterDisplay's CLI, the display file, BetterDisplay's Combined brightness and software adjustments (it turns them off, restarting BetterDisplay only when it must), a starter config if you have none, DDC and the hotkey wiring. Each step prints `ok:`, `fixed:`, `todo:` or `failed:`, then a list of what is left to do by hand. It exits 1 only if a step failed.
 - `g9-mode status` prints HDR, refresh rate, colour profile, and (when DDC works) brightness, contrast, RGB gains and black levels. It doesn't read the config, so it works even when the config has a mistake.
 - After editing the config, reload the Hammerspoon config so the hotkeys follow.
 

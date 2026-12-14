@@ -195,6 +195,103 @@ export G9T_CLI_DEAD_AFTER_OPEN G9_CLI_WAIT
 run setup
 check "relaunch never answers: failed:, rc 1 ($RC: $OUT)" bash -c '[[ $1 -eq 1 && $2 == *failed:* ]]' _ "$RC" "$OUT"
 
+fresh; settings_fixture; G9T_WRITE_RC=1; G9T_CLI_DEAD_AFTER_OPEN=1 G9_CLI_WAIT=2
+export G9T_CLI_DEAD_AFTER_OPEN G9_CLI_WAIT
+run setup
+check "write fails and relaunch fails: failed: says BetterDisplay could not be restarted ($OUT)" \
+    bash -c '[[ $1 == *failed:*allowCombinedBrightness*"could not be restarted"* ]]' _ "$OUT"
+
+echo "setup: config, DDC, hotkeys, closing list"
+export G9_APPLICATIONS="$ROOT/Applications"
+off_defaults() { printf 'allowCombinedBrightness@Display:3=0\nallowSoftwareAdjustments@Display:3=0\n' > "$G9T_DEFAULTS"; }
+wire_hotkeys() {
+    mkdir -p "$G9_APPLICATIONS/Hammerspoon.app" "$HOME/.hammerspoon"
+    : > "$HOME/.hammerspoon/g9-mode.lua"
+    printf '%s\n' "${1:-require(\"g9-mode\")}" > "$HOME/.hammerspoon/init.lua"
+}
+full_fixture() { settings_fixture; off_defaults; wire_hotkeys; }
+CONFIG_PATH() { printf '%s' "$XDG_CONFIG_HOME/g9-mode/config"; }
+
+fresh; full_fixture
+run setup
+check "starter config written: fixed: and reload Hammerspoon ($OUT)" \
+    bash -c '[[ $1 == *fixed:*"reload Hammerspoon"* ]]' _ "$OUT"
+run list
+check "starter config: list prints both modes ($RC: $OUT)" \
+    bash -c '[[ $1 -eq 0 && "$2" == "$(printf "sdr\tctrl+alt+cmd+S\tHDR off, 120Hz\nhdr\tctrl+alt+cmd+H\tHDR on, 120Hz")" ]]' _ "$RC" "$OUT"
+check "starter config points to the README" bash -c 'grep -q "README" "$1"' _ "$(CONFIG_PATH)"
+
+fresh; full_fixture
+cat > "$(CONFIG_PATH)" <<'CFG'
+[photo]
+key = P
+hdr = off
+refresh = 120
+profile = G9-Photo.icc
+rgb = 43 46 50
+brightness = 24
+local_dimming = off
+
+[play]
+key = G
+hdr = on
+refresh = 120
+local_dimming = high
+CFG
+cp "$(CONFIG_PATH)" "$ROOT/config.before"
+run setup
+check "existing config: ok:, no fixed: for it ($OUT)" bash -c '[[ $1 == *"ok: $2 "* && $1 != *fixed:* ]]' _ "$OUT" "$(CONFIG_PATH)"
+check "existing config untouched" cmp -s "$ROOT/config.before" "$(CONFIG_PATH)"
+
+fresh; full_fixture
+run setup
+check "DDC answers: ok: ($RC: $OUT)" bash -c '[[ $1 == *"ok:"*DDC* ]]' _ "$OUT"
+check "DDC asked for hardwareBrightness of the display" has "$(cat "$LOGS/bd.log")" "get -name=LS49AG95 -hardwareBrightness"
+
+fresh; full_fixture; G9T_DDC_RC=1
+run setup
+check "DDC fails: todo: firmware, rc 0 ($RC: $OUT)" bash -c '[[ $1 -eq 0 && $2 == *todo:*firmware* && $2 != *failed:* ]]' _ "$RC" "$OUT"
+
+fresh; full_fixture
+run setup
+check "hotkeys wired: ok: ($OUT)" bash -c '[[ $1 == *"ok:"*otkey* ]]' _ "$OUT"
+for form in 'require "g9-mode"' "require('g9-mode')"; do
+    fresh; full_fixture; wire_hotkeys "$form"
+    run setup
+    check "hotkeys wired with $form: ok: ($OUT)" bash -c '[[ $1 == *"ok:"*otkey* ]]' _ "$OUT"
+done
+fresh; full_fixture; rm -rf "$G9_APPLICATIONS/Hammerspoon.app"
+run setup
+check "no Hammerspoon.app: todo: naming it and install.sh ($OUT)" bash -c '[[ $1 == *todo:*Hammerspoon.app*install.sh* ]]' _ "$OUT"
+fresh; full_fixture; rm -f "$HOME/.hammerspoon/g9-mode.lua"
+run setup
+check "no g9-mode.lua: todo: naming it and install.sh" bash -c '[[ $1 == *todo:*g9-mode.lua*install.sh* ]]' _ "$OUT"
+fresh; full_fixture; printf -- '-- nothing\n' > "$HOME/.hammerspoon/init.lua"
+run setup
+check "init.lua without the require: todo: naming init.lua and install.sh" bash -c '[[ $1 == *todo:*init.lua*install.sh* ]]' _ "$OUT"
+fresh; full_fixture; rm -f "$HOME/.hammerspoon/init.lua"
+run setup
+check "no init.lua: todo: naming init.lua" bash -c '[[ $1 == *todo:*init.lua* ]]' _ "$OUT"
+
+fresh; full_fixture; G9T_DDC_RC=1; rm -rf "$G9_APPLICATIONS/Hammerspoon.app"
+run setup
+check "closing list: heading, todo: texts, then the fixed manual steps ($OUT)" bash -c '
+    t="${1#*Still to do by hand:}"
+    [[ "$1" == *"Still to do by hand:"* && "$t" == *firmware*Hammerspoon.app*"Hammerspoon'"'"'s Accessibility permission"*calibrate* ]]' _ "$OUT"
+fresh; full_fixture
+run setup
+check "closing list with no todo: still has both manual steps" \
+    bash -c '[[ $1 == *"Still to do by hand:"*"Hammerspoon'"'"'s Accessibility permission"*calibrate* ]]' _ "$OUT"
+fresh; settings_fixture; G9T_BD_RC=1
+run setup
+check "closing list also after a failed: stop" \
+    bash -c '[[ $2 -eq 1 && $1 == *failed:*"Still to do by hand:"*"Accessibility permission"*calibrate* ]]' _ "$OUT" "$RC"
+
+fresh; full_fixture
+run setup
+run setup
+check "second run changes nothing ($OUT)" bash -c '[[ $1 != *fixed:* && $1 != *failed:* && ! -s "$2/osascript.log" && ! -s "$2/defaults.log" ]]' _ "$OUT" "$LOGS"
+
 echo "modes: reserved name"
 fresh
 printf '[setup]\nhdr = off\n' > "$XDG_CONFIG_HOME/g9-mode/config"
