@@ -78,7 +78,11 @@
 
 **Interfaces:**
 - Consumes: `tag_for`, `say`.
-- Produces: `bd_setting <key> <tag>` prints `off`, `on` or `unset`. `<key>` is `allowCombinedBrightness` or `allowSoftwareAdjustments`. `defaults read` exiting non-zero means `unset`; `0`/`false` means `off`; anything else means `on`.
+- Produces: `bd_setting <key> <tag>` prints `off`, `on`, `unset` or `unknown`. `<key>` is `allowCombinedBrightness` or `allowSoftwareAdjustments`.
+  - `0`/`false` → `off`.
+  - Any other value → `on`.
+  - `defaults read` exits non-zero and its stderr contains `does not exist` → `unset`.
+  - Any other failure → `unknown`. setup reports `failed:` for it, without quitting anything. A broken `defaults` must not restart BetterDisplay on every run.
 
 - [ ] **Step 1: Write the failing tests.** The `defaults` stub answers reads from `$G9T_DEFAULTS` (lines `key=value`; a missing key exits 1) and logs writes. The `pgrep` stub exits 0 for the first `$G9T_RUNNING_POLLS` calls, then 1.
   - `settings already off` (`0` and `false`) → `ok:`, and no `osascript`, `open` or `defaults write` call.
@@ -89,6 +93,8 @@
     Then `open -a BetterDisplay`, and `fixed:`.
   - `never set` → treated as on: written and `fixed:`.
   - `tag of the named display`: two displays, with the G9 at tagID `7` → the keys end `@Display:7`.
+  - `defaults read fails for another reason`: the stub exits 1 with a different stderr → `failed:`, no `osascript`, no write, rc 1.
+  - `write fails` (the stub exits 1 on `write`) → `failed:` naming the key, `open -a BetterDisplay` still runs (the app is never left quit), rc 1.
   - `quit times out` (`G9T_RUNNING_POLLS=99`, `G9_QUIT_WAIT=2`) → `failed:`, no `defaults write`, no `open`, rc 1.
   - `relaunch never answers`: the CLI fails after `open` (stub switches on a flag file that the `open` stub creates), with `G9_CLI_WAIT=2` → `failed:`, rc 1.
 - [ ] **Step 2: Run and see them fail.**
@@ -99,7 +105,7 @@
 ### Task 3: setup's config, DDC and hotkey steps; closing list; README line
 
 **Files:**
-- Modify: `bin/g9-mode`, `README.md` (the Use section gets a `g9-mode setup` bullet)
+- Modify: `bin/g9-mode`, `README.md`. The Use section gets a `g9-mode setup` bullet. The Configure section's mode-name rule adds that `status`, `list`, `help` and `setup` are commands, so a config with a `[setup]` mode now fails to load, with an error naming the line: rename it.
 - Test: `tests/g9-mode-setup.sh`
 
 **Interfaces:**
