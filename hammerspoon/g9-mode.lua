@@ -1,21 +1,35 @@
 -- Hotkeys for the Neo G9 display modes. At load, runs `~/.local/bin/g9-mode
--- list` and binds ctrl+alt+cmd+<key> for every mode in the config that has a
--- key. Pressing one runs `g9-mode <mode>` and shows its one-line result.
+-- list` and binds the hotkey (ctrl+alt+cmd+P by default, or the mode's own
+-- combination) for every mode in the config that has one. Pressing one runs `g9-mode <mode>` and shows its one-line result.
 -- Edited the config? Reload the Hammerspoon config to pick it up.
 local M = {}
 
 M.script = (os.getenv("HOME") or "") .. "/.local/bin/g9-mode"
-M.mods = { "ctrl", "alt", "cmd" }
+local MODIFIERS = { ctrl = true, alt = true, shift = true, cmd = true }
 M.timeout = 5
 
--- parse(output): `g9-mode list` lines (name<TAB>key<TAB>summary) to an array
--- of {name=, key=}; nil and an error for a line that doesn't parse.
+-- parse(output): `g9-mode list` lines (name<TAB>combination<TAB>summary) to
+-- an array of {name=, key=, mods=}; key is "" for a mode without a hotkey.
+-- nil and an error for a line that doesn't parse.
 function M.parse(output)
   local modes = {}
   for line in (output or ""):gmatch("[^\n]+") do
-    local name, key = line:match("^([%w_-]+)\t([%w]?)\t")
+    local name, combo = line:match("^([%w_-]+)\t([%w+]*)\t")
     if not name then return nil, "unexpected line from g9-mode list: " .. line end
-    table.insert(modes, { name = name, key = key })
+    local mode = { name = name, key = "", mods = {} }
+    if combo ~= "" then
+      local parts = {}
+      for part in combo:gmatch("[^+]+") do table.insert(parts, part) end
+      mode.key = table.remove(parts)
+      if #parts == 0 or not mode.key:match("^%w$") then
+        return nil, "unexpected hotkey from g9-mode list: " .. combo
+      end
+      for _, m in ipairs(parts) do
+        if not MODIFIERS[m] then return nil, "unknown modifier from g9-mode list: " .. m end
+        table.insert(mode.mods, m)
+      end
+    end
+    table.insert(modes, mode)
   end
   return modes
 end
@@ -59,7 +73,7 @@ function M.load()
     for _, m in ipairs(modes) do
       if m.key ~= "" then
         local name = m.name
-        hs.hotkey.bind(M.mods, m.key, function() M.run(name) end)
+        hs.hotkey.bind(m.mods, m.key, function() M.run(name) end)
       end
     end
   end, { "list" })

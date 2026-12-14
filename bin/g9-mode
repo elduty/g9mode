@@ -9,7 +9,8 @@
 #   display  one line: the G9's name exactly as `betterdisplaycli get
 #            -identifiers` shows it (it may differ between Macs). Required.
 #   config   the modes, one [section] each, with optional `key = value` lines:
-#              key = P              hotkey, pressed with ctrl+alt+cmd
+#              key = P              hotkey: ctrl+alt+cmd+P, or a full
+#                                   combination like shift+cmd+W
 #              hdr = on|off         macOS HDR
 #              refresh = 120        refresh rate in Hz (24-240)
 #              profile = X.icc      ICC profile: a name in ~/Library/ColorSync/
@@ -98,8 +99,7 @@ load_modes() {
         seen+="$key "
         case "$key" in
             key)
-                [[ "$value" =~ ^[A-Za-z0-9]$ ]] || die "$where: key must be one letter or digit"
-                value="$(printf '%s' "$value" | tr '[:lower:]' '[:upper:]')"
+                value="$(hotkey "$value")" || die "$where: $value"
                 for (( j = 0; j < i; j++ )); do
                     [[ "${MODE_KEY[j]}" == "$value" ]] && die "$where: duplicate key $value (also [${MODE_NAME[j]}])"
                 done
@@ -151,6 +151,40 @@ load_modes() {
             die "$where: a profile can't be used with hdr = on (macOS ignores ICC profiles in HDR)"
         fi
     done < "$CONFIG"
+}
+
+# hotkey <value>: print the canonical combination (modifiers in the order
+# ctrl, alt, shift, cmd, then the key upper-cased), or print a reason and
+# return 1. A bare key means ctrl+alt+cmd.
+hotkey() {
+    local v="$1" part key="" ctrl="" alt="" shift="" cmd="" out=""
+    if [[ "$v" != *+* ]]; then v="ctrl+alt+cmd+$v"; fi
+    local -a parts
+    IFS='+' read -r -a parts <<< "$v+"
+    local n=${#parts[@]} k
+    for (( k = 0; k < n; k++ )); do
+        part="${parts[k]}"
+        part="${part#"${part%%[![:space:]]*}"}"
+        part="${part%"${part##*[![:space:]]}"}"
+        part="$(printf '%s' "$part" | tr '[:upper:]' '[:lower:]')"
+        if (( k == n - 1 )); then
+            [[ "$part" =~ ^[a-z0-9]$ ]] || { printf 'key must end in one letter or digit, like shift+cmd+W'; return 1; }
+            key="$(printf '%s' "$part" | tr '[:lower:]' '[:upper:]')"
+            continue
+        fi
+        case "$part" in
+            ctrl) [[ -z "$ctrl" ]] || { printf 'key has ctrl twice'; return 1; }; ctrl=1 ;;
+            alt|option) [[ -z "$alt" ]] || { printf 'key has alt/option twice'; return 1; }; alt=1 ;;
+            shift) [[ -z "$shift" ]] || { printf 'key has shift twice'; return 1; }; shift=1 ;;
+            cmd) [[ -z "$cmd" ]] || { printf 'key has cmd twice'; return 1; }; cmd=1 ;;
+            *) printf "key: unknown modifier '%s' (use cmd, ctrl, alt or option, shift)" "$part"; return 1 ;;
+        esac
+    done
+    [[ -n "$ctrl" ]] && out+="ctrl+"
+    [[ -n "$alt" ]] && out+="alt+"
+    [[ -n "$shift" ]] && out+="shift+"
+    [[ -n "$cmd" ]] && out+="cmd+"
+    printf '%s%s' "$out" "$key"
 }
 
 # mode_index <name>: print the mode's index, or return 1.

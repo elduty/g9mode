@@ -47,7 +47,7 @@ betterdisplaycli get -identifiers
 
 | Setting | Values | What it does |
 | --- | --- | --- |
-| `key` | one letter or digit | hotkey, pressed with ctrl+alt+cmd; a mode without one runs from the command line only |
+| `key` | a letter or digit, or a combination like `shift+cmd+W` | the hotkey. A bare key means ctrl+alt+cmd plus that key; a combination uses any of `cmd`, `ctrl`, `alt` (or `option`) and `shift`. A mode without one runs from the command line only |
 | `hdr` | `on`, `off` | macOS HDR for the display |
 | `refresh` | 24–240 | refresh rate in Hz |
 | `profile` | a file name in `~/Library/ColorSync/Profiles`, or an absolute path | ICC profile; not with `hdr = on`, because macOS ignores profiles in HDR |
@@ -103,7 +103,7 @@ Write those values into the mode's `brightness` and `rgb`.
 
 ## Use
 
-- Press ctrl+alt+cmd plus a mode's `key`, or run `g9-mode <mode>`. Each shows a one-line result. If a monitor write fails, the mode still applies HDR, refresh rate and profile, and says what to set by hand in the OSD.
+- Press a mode's hotkey (ctrl+alt+cmd plus its `key`, or the combination you gave it), or run `g9-mode <mode>`. Each shows a one-line result. If a monitor write fails, the mode still applies HDR, refresh rate and profile, and says what to set by hand in the OSD.
 - `g9-mode list` prints the modes, their keys and what each sets.
 - `g9-mode status` prints HDR, refresh rate, colour profile, and (when DDC works) brightness, contrast, RGB gains and black levels. It doesn't read the config, so it works even when the config has a mistake.
 - After editing the config, reload the Hammerspoon config so the hotkeys follow.

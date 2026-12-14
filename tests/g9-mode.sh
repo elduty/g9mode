@@ -97,19 +97,19 @@ setup
 run list
 check "list exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 check "list prints one name<TAB>key line per mode, in file order" \
-    [ "$(printf '%s\n' "$OUT" | cut -f1,2)" == "$(printf 'photo\tP\nwork\tW\nplay\tG')" ]
+    [ "$(printf '%s\n' "$OUT" | cut -f1,2)" == "$(printf 'photo\tctrl+alt+cmd+P\nwork\tctrl+alt+cmd+W\nplay\tctrl+alt+cmd+G')" ]
 check "list adds a summary ($OUT)" has "$OUT" "RGB 43/46/50, brightness 24"
 expect_log "list sends nothing"
 
 setup; config "[a]" "key = p" "brightness = 10"
 run list
-check "a lower-case hotkey is stored upper case" [ "$(printf '%s\n' "$OUT" | cut -f2)" == "P" ]
+check "a lower-case hotkey is stored upper case" [ "$(printf '%s\n' "$OUT" | cut -f2)" == "ctrl+alt+cmd+P" ]
 
 setup; printf '[a]\r\nkey = Q\r\nbrightness = 7' > "$XDG_CONFIG_HOME/g9-mode/config"
 run list
 check "CRLF lines and no final newline parse (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
-check "the CRLF value is read cleanly" [ "$(printf '%s\n' "$OUT" | cut -f1,2)" == "$(printf 'a\tQ')" ]
-check "the last line without a newline is read ($OUT)" [ "$OUT" == "$(printf 'a\tQ\tbrightness 7')" ]
+check "the CRLF value is read cleanly" [ "$(printf '%s\n' "$OUT" | cut -f1,2)" == "$(printf 'a\tctrl+alt+cmd+Q')" ]
+check "the last line without a newline is read ($OUT)" [ "$OUT" == "$(printf 'a\tctrl+alt+cmd+Q\tbrightness 7')" ]
 
 setup; config "[nokey]" "brightness = 5"
 run list
@@ -120,6 +120,33 @@ run list
 check "no config: list exits 1" [ "$RC" -eq 1 ]
 check "no config: says no modes ($OUT)" has "$OUT" "no modes"
 check "no config: names the README" has "$OUT" "README"
+
+echo "hotkey combinations"
+# combo <name> <key value> <expected list field>
+combo() {
+    setup; config "[a]" "key = $2"
+    run list
+    if [[ $RC -eq 0 && "$(printf '%s\n' "$OUT" | cut -f2)" == "$3" ]]; then ok "$1"; else bad "$1 (rc=$RC: $OUT)"; fi
+}
+combo "a full combination is used as given" "shift+cmd+W" "shift+cmd+W"
+combo "option is the same as alt" "option+cmd+W" "alt+cmd+W"
+combo "modifier order and case are normalised" "CMD+Shift+w" "shift+cmd+W"
+combo "spaces around + are allowed" "ctrl + alt + 5" "ctrl+alt+5"
+combo "all four modifiers in canonical order" "cmd+shift+alt+ctrl+X" "ctrl+alt+shift+cmd+X"
+rejects "an unknown modifier" "modifier" "[a]" "key = hyper+P"
+rejects "a repeated modifier" "twice" "[a]" "key = cmd+cmd+P"
+rejects "a repeated ctrl" "twice" "[a]" "key = ctrl+ctrl+P"
+rejects "a repeated shift" "twice" "[a]" "key = shift+shift+P"
+rejects "alt and option together" "twice" "[a]" "key = alt+option+P"
+rejects "a combination without a key" "key" "[a]" "key = cmd+shift"
+rejects "two keys in a combination" "key" "[a]" "key = cmd+P+Q"
+rejects "a key of two characters in a combination" "key" "[a]" "key = cmd+PP"
+rejects "an empty part" "key" "[a]" "key = cmd++P"
+rejects "the same combination in two forms" "duplicate key" "[a]" "key = cmd+shift+P" "[b]" "key = Shift+Cmd+p"
+rejects "a bare key that matches a full combination" "duplicate key" "[a]" "key = P" "[b]" "key = cmd+alt+ctrl+P"
+setup; config "[a]" "key = P" "[b]" "key = shift+cmd+P"
+run list
+check "the same key with different modifiers is allowed (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 
 echo "modes: validation"
 rejects "an unknown key names the line" "line 3" "[photo]" "key = P" "color = red"
