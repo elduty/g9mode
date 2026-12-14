@@ -15,29 +15,31 @@ A calibrated ICC profile is only right at the monitor settings it was measured a
 ## Requirements
 
 - macOS.
-- [BetterDisplay](https://github.com/waydabber/BetterDisplay) Pro, with CLI access turned on (Settings → Integration), and its CLI: `brew install waydabber/betterdisplay/betterdisplaycli`.
-- [Hammerspoon](https://www.hammerspoon.org/) for the hotkeys.
+- A [BetterDisplay](https://github.com/waydabber/BetterDisplay) Pro licence. `./install.sh` installs the app and its CLI; you buy and enter the licence, and turn on CLI access (Settings → Integration).
 - Over DisplayPort: the DisplayPort DDC/CI firmware patch from [zhubaohi/neo-g9-49-dp-ddcci](https://github.com/zhubaohi/neo-g9-49-dp-ddcci). Stock firmware answers DDC only on HDMI.
 - For Local Dimming by DDC: the firmware patch in [`firmware/`](firmware/README.md), which includes the DP patch. Without it, a mode with `local_dimming` says to set it in the OSD.
-- In BetterDisplay's settings for the G9, turn **off** Combined brightness and software-based video adjustments. Otherwise BetterDisplay can apply brightness as software dimming on top of the picture, which breaks a calibrated profile.
+
+[Hammerspoon](https://www.hammerspoon.org/) (for the hotkeys) is installed by `./install.sh` too. Everything else, including turning off BetterDisplay's Combined brightness and software adjustments, is done or checked by `g9-mode setup`.
 
 ## Install
 
+With [Homebrew](https://brew.sh):
+
 ```bash
-git clone <this repo> ~/g9mode
-mkdir -p ~/.local/bin ~/.hammerspoon
-ln -s ~/g9mode/bin/g9-mode ~/.local/bin/g9-mode
-ln -s ~/g9mode/hammerspoon/g9-mode.lua ~/.hammerspoon/g9-mode.lua
-echo 'require("g9-mode")' >> ~/.hammerspoon/init.lua
+git clone <this repo> ~/g9mode && cd ~/g9mode && ./install.sh
 ```
 
-The Hammerspoon module runs `~/.local/bin/g9-mode`, so link the script there even if that folder is not on your `PATH`. Reload the Hammerspoon config afterwards. You can also add this repo to your own dotfiles as a git submodule and link from there.
+`install.sh` installs BetterDisplay, Hammerspoon and `betterdisplaycli` if they are missing, links `~/.local/bin/g9-mode` and `~/.hammerspoon/g9-mode.lua` to the clone, adds `require("g9-mode")` to `~/.hammerspoon/init.lua`, starts BetterDisplay, runs `g9-mode setup`, and restarts Hammerspoon so it loads the modes. Without Homebrew it prints what to install and carries on. It never overwrites a file or a working link of yours: it leaves it and says so.
+
+Re-run it any time, for example after moving the clone or once you have bought the BetterDisplay licence. Setup's closing list names what is left to do by hand, such as Hammerspoon's Accessibility permission and calibrating your own profiles and values.
+
+The Hammerspoon module runs `~/.local/bin/g9-mode`, so the link goes there even if that folder is not on your `PATH`. You can also add this repo to your own dotfiles as a git submodule and link from there, then run `g9-mode setup` instead of `install.sh`.
 
 ## Configure
 
 Everything lives in `~/.config/g9-mode/` (or `$XDG_CONFIG_HOME/g9-mode/`).
 
-`display` (required): one line with the monitor's name exactly as BetterDisplay shows it in:
+`display` (required): one line with the monitor's name exactly as BetterDisplay shows it in the output of the command below. `g9-mode setup` writes it for you when exactly one display looks like a G95NA; set it yourself if setup can't tell:
 
 ```bash
 betterdisplaycli get -identifiers
@@ -113,11 +115,13 @@ Write those values into the mode's `brightness` and `rgb`.
 
 ```bash
 bash tests/g9-mode.sh
+bash tests/g9-mode-setup.sh
+bash tests/install.sh
 python3 -B tests/patch_ld.test.py
 lua5.4 tests/g9-mode-lua.test.lua
 ```
 
-They run on any machine with bash, Python 3 and Lua 5.4: `betterdisplaycli` and `uname` are stubbed, and the firmware tests use a synthetic image. To also build from the real stock image, set `G9_STOCK_IMG` to Samsung's 1015.0 zip and `G9_DP_REPO` to your clone of the upstream DP project.
+They run on any machine with bash, Python 3 and Lua 5.4: `betterdisplaycli`, `uname`, `brew` and the macOS tools are stubbed, and the firmware tests use a synthetic image. To also build from the real stock image, set `G9_STOCK_IMG` to Samsung's 1015.0 zip and `G9_DP_REPO` to your clone of the upstream DP project.
 
 ## Credits
 

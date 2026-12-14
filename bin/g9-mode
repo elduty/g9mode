@@ -36,9 +36,9 @@
 # monitor write fails, the mode still succeeds and says what to set by hand.
 #
 # Stock G9 firmware answers DDC only on HDMI; over DisplayPort the monitor needs
-# the DP DDC patch (github.com/zhubaohi/neo-g9-49-dp-ddcci). In BetterDisplay,
-# turn off Combined brightness and software video adjustments for the G9, or
-# brightness may be applied as software dimming over a calibrated profile.
+# the DP DDC patch (github.com/zhubaohi/neo-g9-49-dp-ddcci). `g9-mode setup`
+# turns off BetterDisplay's Combined brightness and software adjustments for
+# the G9, which would otherwise dim in software over a calibrated profile.
 #
 # Needs BetterDisplay Pro running with CLI access enabled (Settings →
 # Integration), and its CLI (brew install waydabber/betterdisplay/betterdisplaycli).
