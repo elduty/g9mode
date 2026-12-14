@@ -104,7 +104,7 @@ betterdisplaycli set -name="<your display>" -ddc -vcp=0xE7 -value=0   # Off
 betterdisplaycli set -name="<your display>" -ddc -vcp=0xE7 -value=3   # High
 ```
 
-Open the OSD after each write: its Local Dimming setting should show the value you sent. Then set `local_dimming=patched` in the `g9-mode` config.
+Open the OSD after each write: its Local Dimming setting should show the value you sent. Then use `local_dimming = off|auto|low|high` in your `g9-mode` modes.
 
 ## Roll back
 

@@ -1,14 +1,16 @@
 # g9mode
 
-**Hotkeys that switch a Samsung Odyssey Neo G9 49" (G95NA) between Photo, Work and Play from a Mac, covering HDR, refresh rate, ICC profile, monitor RGB, brightness and Local Dimming. Includes a small firmware patch that makes Local Dimming controllable over DDC/CI.**
+**Hotkeys that switch a Samsung Odyssey Neo G9 49" (G95NA) between display modes you define on a Mac: HDR, refresh rate, ICC profile, monitor RGB, brightness and Local Dimming, one key each. Includes a small firmware patch that makes Local Dimming controllable over DDC/CI.**
+
+A mode is a section in a config file, with only the settings you want it to change. For example, a calibrated photo mode, a brighter work mode and an HDR mode for games and films:
 
 | Mode | What it sets |
 | --- | --- |
-| Photo | HDR off, 120 Hz, `G9-Photo.icc`, the Photo RGB gains and brightness, Local Dimming Off |
-| Work | HDR off, 120 Hz, `G9-Work.icc`, the Work RGB gains and brightness, Local Dimming Off |
-| Play | HDR on, 120 Hz, Local Dimming High; macOS picks the profile |
+| photo | HDR off, 120 Hz, `G9-Photo.icc`, its RGB gains and brightness, Local Dimming Off |
+| work | HDR off, 120 Hz, `G9-Work.icc`, its RGB gains and brightness, Local Dimming Off |
+| play | HDR on, 120 Hz, Local Dimming High |
 
-A calibrated ICC profile is only right at the monitor settings it was measured at, so each SDR mode also puts the monitor's RGB gains and brightness back where they were during calibration.
+A calibrated ICC profile is only right at the monitor settings it was measured at, so a mode can put the monitor's RGB gains and brightness back where they were during calibration.
 
 ## Requirements
 
@@ -16,7 +18,8 @@ A calibrated ICC profile is only right at the monitor settings it was measured a
 - [BetterDisplay](https://github.com/waydabber/BetterDisplay) Pro, with CLI access turned on (Settings → Integration), and its CLI: `brew install waydabber/betterdisplay/betterdisplaycli`.
 - [Hammerspoon](https://www.hammerspoon.org/) for the hotkeys.
 - Over DisplayPort: the DisplayPort DDC/CI firmware patch from [zhubaohi/neo-g9-49-dp-ddcci](https://github.com/zhubaohi/neo-g9-49-dp-ddcci). Stock firmware answers DDC only on HDMI.
-- For Local Dimming by DDC: the firmware patch in [`firmware/`](firmware/README.md), which includes the DP patch. Without it the modes tell you which Local Dimming to pick in the OSD.
+- For Local Dimming by DDC: the firmware patch in [`firmware/`](firmware/README.md), which includes the DP patch. Without it, a mode with `local_dimming` says to set it in the OSD.
+- In BetterDisplay's settings for the G9, turn **off** Combined brightness and software-based video adjustments. Otherwise BetterDisplay can apply brightness as software dimming on top of the picture, which breaks a calibrated profile.
 
 ## Install
 
@@ -40,22 +43,47 @@ Everything lives in `~/.config/g9-mode/` (or `$XDG_CONFIG_HOME/g9-mode/`).
 betterdisplaycli get -identifiers
 ```
 
-`config` (optional): `key=value` lines. Blank lines and lines starting with `#` are ignored; an unknown key or a bad value is an error that names the line and the key.
+`config`: your modes. Each `[name]` starts a mode (lower-case letters, digits, `-` and `_`), followed by any of these settings:
+
+| Setting | Values | What it does |
+| --- | --- | --- |
+| `key` | one letter or digit | hotkey, pressed with ctrl+alt+cmd; a mode without one runs from the command line only |
+| `hdr` | `on`, `off` | macOS HDR for the display |
+| `refresh` | 24–240 | refresh rate in Hz |
+| `profile` | a file name in `~/Library/ColorSync/Profiles`, or an absolute path | ICC profile; not with `hdr = on`, because macOS ignores profiles in HDR |
+| `rgb` | three numbers, 0–100 | monitor RGB gains (DDC) |
+| `brightness` | 0–100 | monitor backlight, through BetterDisplay's hardware brightness, so its slider and your brightness keys start from it |
+| `local_dimming` | `off`, `auto`, `low`, `high` | needs the [`firmware/`](firmware/README.md) patch |
+
+A setting you leave out is not touched. Blank lines and lines starting with `#` are ignored. The whole file is checked before anything changes, and a mistake is an error that names the line.
 
 ```ini
-# RGB gains (red green blue) and brightness, each 0-100 on the OSD scale,
-# as they were when each profile was calibrated
-photo_rgb=50 50 50
-photo_brightness=30
-work_rgb=50 50 50
-work_brightness=45
-# patched: the firmware/ patch is installed; off (the default): set Local Dimming in the OSD
-local_dimming=patched
+[photo]
+key = P
+hdr = off
+refresh = 120
+profile = G9-Photo.icc
+rgb = 43 46 50
+brightness = 24
+local_dimming = off
+
+[work]
+key = W
+hdr = off
+refresh = 120
+profile = G9-Work.icc
+rgb = 42 46 50
+brightness = 35
+local_dimming = off
+
+[play]
+key = G
+hdr = on
+refresh = 120
+local_dimming = high
 ```
 
-A value left out is not written, and the mode does not mention it. Without a config the modes only set HDR, refresh rate and profile.
-
-Put the profiles in `~/Library/ColorSync/Profiles` as `G9-Photo.icc` and `G9-Work.icc`. Without `G9-Work.icc`, Work uses `G9-Photo.icc` with the Photo RGB gains (the profile is only valid there) at the Work brightness.
+The values above are one monitor's calibration; use your own.
 
 ### Finding your RGB and brightness
 
@@ -68,28 +96,24 @@ for vcp in 0x10 0x16 0x18 0x1A; do      # brightness, red, green, blue
 done
 ```
 
-Write those values into the `photo_*` or `work_*` keys.
+Write those values into the mode's `brightness` and `rgb`.
 
 ## Use
 
-| Hotkey | Command |
-| --- | --- |
-| ctrl+alt+cmd+P | `g9-mode photo` |
-| ctrl+alt+cmd+W | `g9-mode work` |
-| ctrl+alt+cmd+G | `g9-mode play` |
-
-Each hotkey shows the mode's one-line result. If a DDC write fails, the mode still applies HDR, refresh rate and profile, and says what to set by hand in the OSD.
-
-`g9-mode status` prints HDR, refresh rate, colour profile, and (when DDC works) brightness and RGB.
+- Press ctrl+alt+cmd plus a mode's `key`, or run `g9-mode <mode>`. Each shows a one-line result. If a monitor write fails, the mode still applies HDR, refresh rate and profile, and says what to set by hand in the OSD.
+- `g9-mode list` prints the modes, their keys and what each sets.
+- `g9-mode status` prints HDR, refresh rate, colour profile, and (when DDC works) brightness and RGB. It doesn't read the config, so it works even when the config has a mistake.
+- After editing the config, reload the Hammerspoon config so the hotkeys follow.
 
 ## Tests
 
 ```bash
 bash tests/g9-mode.sh
 python3 -B tests/patch_ld.test.py
+lua5.4 tests/g9-mode-lua.test.lua
 ```
 
-Both run on any machine with bash and Python 3: `betterdisplaycli` and `uname` are stubbed, and the firmware tests use a synthetic image. To also build from the real stock image, set `G9_STOCK_IMG` to Samsung's 1015.0 zip and `G9_DP_REPO` to your clone of the upstream DP project.
+They run on any machine with bash, Python 3 and Lua 5.4: `betterdisplaycli` and `uname` are stubbed, and the firmware tests use a synthetic image. To also build from the real stock image, set `G9_STOCK_IMG` to Samsung's 1015.0 zip and `G9_DP_REPO` to your clone of the upstream DP project.
 
 ## Credits
 
