@@ -184,7 +184,6 @@ rejects "an upper-case key name" "KEY" "[a]" "KEY = P"
 rejects "a relative profile with a slash" "profile" "[a]" "profile = a/b.icc"
 rejects "profile .." "profile" "[a]" "profile = .."
 rejects "profile ." "profile" "[a]" "profile = ."
-rejects "a profile together with hdr = on" "hdr" "[play]" "hdr = on" "profile = X.icc"
 rejects "a line without =" "line 2" "[a]" "brightness"
 rejects "contrast above 100" "contrast" "[a]" "contrast = 101"
 rejects "black_level with two values" "black_level" "[a]" "black_level = 50 50"
@@ -258,6 +257,16 @@ run empty
 check "an empty mode exits 0 (rc=$RC)" [ "$RC" -eq 0 ]
 expect_log "an empty mode sends nothing" "get -identifiers"
 check "an empty mode says so ($OUT)" [ "$OUT" == "empty: nothing to set." ]
+
+setup; : > "$PROF/Display P3.icc"; config "[hdr]" "key = H" "hdr = on" "refresh = 120" "profile = Display P3.icc" "local_dimming = high"
+run hdr
+check "an HDR mode with a profile exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+expect_log "an HDR mode applies its profile after HDR is on, with HDR protection" \
+    "set -name=$D -hdr=on -refreshRate=120Hz" \
+    "set -name=$D -colorProfileURL=file://$PROF/Display%20P3.icc -protectHDRProfile=on" \
+    "set -name=$D -ddc -vcp=0xE7 -value=3" "get -identifiers"
+check "an HDR mode pauses before its profile" [ "$(cat "$ROOT/sleep.log" 2>/dev/null)" == "0" ]
+check "an HDR mode reports its profile ($OUT)" has "$OUT" "hdr: HDR on, 120Hz, Display P3.icc, Local Dimming High."
 
 setup; config "[film]" "key = F" "hdr = on" "refresh = 24" "local_dimming = auto"
 run film

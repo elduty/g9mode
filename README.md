@@ -8,7 +8,7 @@ A mode is a section in a config file, with only the settings you want it to chan
 | --- | --- |
 | photo | HDR off, 120 Hz, `G9-Photo.icc`, its RGB gains and brightness, Local Dimming Off |
 | work | HDR off, 120 Hz, `G9-Work.icc`, its RGB gains and brightness, Local Dimming Off |
-| play | HDR on, 120 Hz, Local Dimming High |
+| hdr | HDR on, 120 Hz, the Display P3 profile, Local Dimming High |
 
 A calibrated ICC profile is only right at the monitor settings it was measured at, so a mode can put the monitor's RGB gains and brightness back where they were during calibration.
 
@@ -52,7 +52,7 @@ betterdisplaycli get -identifiers
 | `key` | a letter or digit, or a combination like `shift+cmd+W` | the hotkey. A bare key means ctrl+alt+cmd plus that key; a combination uses any of `cmd`, `ctrl`, `alt` (or `option`) and `shift`. A mode without one runs from the command line only |
 | `hdr` | `on`, `off` | macOS HDR for the display |
 | `refresh` | 24–240 | refresh rate in Hz |
-| `profile` | a file name in `~/Library/ColorSync/Profiles`, or an absolute path | ICC profile; not with `hdr = on`, because macOS ignores profiles in HDR |
+| `profile` | a file name in `~/Library/ColorSync/Profiles`, or an absolute path | ICC profile. macOS uses it in HDR too, so give an HDR mode its own (see below) |
 | `rgb` | three numbers, 0–100 | monitor RGB gains |
 | `black_level` | three numbers, 0–100 | monitor RGB black levels |
 | `contrast` | 0–100 | monitor contrast |
@@ -81,14 +81,17 @@ rgb = 42 46 50
 brightness = 35
 local_dimming = off
 
-[play]
-key = G
+[hdr]
+key = H
 hdr = on
 refresh = 120
+profile = /System/Library/ColorSync/Profiles/Display P3.icc
 local_dimming = high
 ```
 
 The values above are one monitor's calibration; use your own.
+
+macOS can keep the last SDR profile assigned when HDR turns on, and a profile calibrated in SDR is wrong there. The example gives the `hdr` mode macOS's built-in Display P3 profile instead. Use that mode for HDR games and films only; SDR ones look better in a calibrated SDR mode.
 
 ### Finding your RGB and brightness
 

@@ -18,7 +18,7 @@
 #              hdr = on|off         macOS HDR
 #              refresh = 120        refresh rate in Hz (24-240)
 #              profile = X.icc      ICC profile: a name in ~/Library/ColorSync/
-#                                   Profiles or an absolute path (not with hdr = on)
+#                                   Profiles or an absolute path
 #              rgb = R G B          monitor RGB gains, 0-100 each
 #              black_level = R G B  monitor RGB black levels, 0-100 each
 #              contrast = N         monitor contrast, 0-100
@@ -151,9 +151,6 @@ load_modes() {
                 die "$where: unknown key '$key' (known: $KNOWN_KEYS)"
                 ;;
         esac
-        if [[ "${MODE_HDR[i]}" == on && -n "${MODE_PROFILE[i]}" ]]; then
-            die "$where: a profile can't be used with hdr = on (macOS ignores ICC profiles in HDR)"
-        fi
     done < "$CONFIG"
 }
 
@@ -573,7 +570,7 @@ bd() { "$CLI" "$1" "-name=$display" "${@:2}"; }
 
 # apply_mode <i>: apply one mode in the fixed order and print the result.
 apply_mode() {
-    local i="$1" name="${MODE_NAME[$1]}" icc="" ok=1 r g b ld=0
+    local i="$1" name="${MODE_NAME[$1]}" icc="" protect=SDR ok=1 r g b ld=0
     local -a args=() hand=()
     if [[ -n "${MODE_PROFILE[i]}" ]]; then
         icc="${MODE_PROFILE[i]}"
@@ -587,7 +584,10 @@ apply_mode() {
     fi
     [[ -n "${MODE_HDR[i]}" ]] && sleep "$SETTLE"
     if [[ -n "$icc" ]]; then
-        bd set "-colorProfileURL=file://$(url_path "$icc")" -protectSDRProfile=on || die "[$name]: BetterDisplay could not apply ${icc##*/}"
+        # BetterDisplay protects SDR and HDR profiles separately, and each
+        # setting only works while the display is in that state.
+        [[ "${MODE_HDR[i]}" == on ]] && protect=HDR
+        bd set "-colorProfileURL=file://$(url_path "$icc")" "-protect${protect}Profile=on" || die "[$name]: BetterDisplay could not apply ${icc##*/}"
     fi
     # Every monitor write is tried even if an earlier one failed.
     if [[ -n "${MODE_RGB[i]}" ]]; then
