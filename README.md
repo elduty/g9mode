@@ -1,6 +1,6 @@
 # g9mode
 
-**Hotkeys that switch a Samsung Odyssey Neo G9 49" (G95NA) between display modes you define on a Mac: HDR, refresh rate, ICC profile, monitor RGB, brightness and Local Dimming, one key each. Includes a small firmware patch that makes Local Dimming controllable over DDC/CI.**
+**Hotkeys that switch a Samsung Odyssey Neo G9 49" (G95NA) between display modes you define on a Mac: HDR, refresh rate, ICC profile, monitor RGB, brightness and Local Dimming, one key each. The mode can also follow the app in front. Includes a small firmware patch that makes Local Dimming controllable over DDC/CI.**
 
 A mode is a section in a config file, with only the settings you want it to change. For example, a calibrated photo mode, a brighter work mode and an HDR mode for games and films:
 
@@ -50,6 +50,7 @@ betterdisplaycli get -identifiers
 | Setting | Values | What it does |
 | --- | --- | --- |
 | `key` | a letter or digit, or a combination like `shift+cmd+W` | the hotkey. A bare key means ctrl+alt+cmd plus that key; a combination uses any of `cmd`, `ctrl`, `alt` (or `option`) and `shift`. A mode without one runs from the command line only |
+| `apps` | app names or bundle IDs, separated by commas, or `everything else` | the apps that switch to this mode by themselves (see [Automatic switching](#automatic-switching)) |
 | `hdr` | `on`, `off` | macOS HDR for the display |
 | `refresh` | 24–240 | refresh rate in Hz |
 | `profile` | a file name in `~/Library/ColorSync/Profiles`, or an absolute path | ICC profile. macOS uses it in HDR too, so give an HDR mode its own (see below) |
@@ -65,6 +66,7 @@ The monitor settings go through BetterDisplay's hardware controls, so its slider
 ```ini
 [photo]
 key = P
+apps = Adobe Lightroom Classic, Plex (full screen)
 hdr = off
 refresh = 120
 profile = G9-Photo.icc
@@ -74,6 +76,7 @@ local_dimming = off
 
 [work]
 key = W
+apps = everything else
 hdr = off
 refresh = 120
 profile = G9-Work.icc
@@ -93,6 +96,20 @@ The values above are one monitor's calibration; use your own.
 
 macOS can keep the last SDR profile assigned when HDR turns on, and a profile calibrated in SDR is wrong there. The example gives the `hdr` mode macOS's built-in BT.2020 profile instead. On the maintainer's monitor, Display P3 made everything too red in HDR; BT.2020 looked the same as the monitor's own profile and has the same path on every Mac. In the monitor's menu, use the HDR Standard picture mode. Use that mode for HDR games and films only; SDR ones look better in a calibrated SDR mode.
 
+### Automatic switching
+
+With `apps`, the mode follows the app in front. In the example above, Lightroom switches to `photo`, Plex does so only in full screen, and any other app switches back to `work`. A switch happens 2 seconds after the front app changes, or enters or leaves full screen, so passing through an app does nothing. Without `apps` in any mode, only you switch modes.
+
+- Write app names as the menu bar shows them, or use bundle IDs (`osascript -e 'id of app "Plex"'` prints one). Upper and lower case don't matter.
+- `(full screen)` after a name limits the rule to when the app fills the screen. It needs Hammerspoon's Accessibility permission.
+- `apps = everything else` marks the mode for all other apps. One mode must have it as soon as any mode has `apps`.
+- **A mode you pick yourself stays.** Automatic switching carries on when you pick the `everything else` mode, when the Mac wakes from sleep, or when Hammerspoon loads its config.
+- **Your brightness comes back.** If you changed the monitor's brightness in the `everything else` mode, an automatic return to it restores that. Picking the mode yourself uses the config's value.
+- Windows on other screens don't count, and nothing happens while the G9 isn't connected.
+- An automatic switch is silent. If one fails, you see an alert once, until a switch has worked again.
+
+g9-mode records the mode that is on in `~/.local/state/g9-mode/state` (or `$XDG_STATE_HOME/g9-mode/state`). If you set `XDG_STATE_HOME` or `XDG_CONFIG_HOME` in your shell, set it for Hammerspoon too, or the two will use different files.
+
 ### Finding your RGB and brightness
 
 Set the monitor's RGB gains and brightness where you want them, calibrate, then read them back before you change anything:
@@ -109,10 +126,10 @@ Write those values into the mode's `brightness` and `rgb`.
 ## Use
 
 - Press a mode's hotkey (ctrl+alt+cmd plus its `key`, or the combination you gave it), or run `g9-mode <mode>`. Each shows a one-line result. If a monitor write fails, the mode still applies HDR, refresh rate and profile, and says what to set by hand in the OSD.
-- `g9-mode list` prints the modes, their keys and what each sets.
+- `g9-mode list` prints the modes, their keys, what each sets and its `apps`.
 - `g9-mode setup` checks a new install: BetterDisplay's CLI, the display file, BetterDisplay's Combined brightness and software adjustments (it turns them off, restarting BetterDisplay only when it must), a starter config if you have none, DDC and the hotkey wiring. Each step prints `ok:`, `fixed:`, `todo:` or `failed:`, then a list of what is left to do by hand. It exits 1 only if a step failed.
 - `g9-mode status` prints HDR, refresh rate, colour profile, and (when DDC works) brightness, contrast, RGB gains and black levels. It doesn't read the config, so it works even when the config has a mistake.
-- After editing the config, reload the Hammerspoon config so the hotkeys follow.
+- After editing the config, reload the Hammerspoon config so the hotkeys and the `apps` rules follow.
 
 ## Tests
 

@@ -1,5 +1,6 @@
--- Tests for hammerspoon/g9-mode.lua: parsing `g9-mode list` and binding one
--- hotkey per mode. Hammerspoon's `hs` is stubbed; every call is recorded.
+-- Tests for hammerspoon/g9-mode.lua: parsing `g9-mode list`, binding one
+-- hotkey per mode, and switching with the front app. Hammerspoon's `hs` is
+-- stubbed; every call is recorded, and the tests fire the watchers and timers.
 -- Usage: lua5.4 tests/g9-mode-lua.test.lua   (from the repo root)
 
 local pass, fail = 0, 0
@@ -9,8 +10,27 @@ local function check(name, cond)
 end
 
 local rec
+-- A watcher stub: rec.watch[kind] is its callback once started.
+local function watcher(kind, extra)
+  local w = extra or {}
+  w.new = function(fn)
+    local o = {}
+    function o:start() rec.watch[kind] = fn; return self end
+    function o:stop() rec.watch[kind] = nil; return self end
+    return o
+  end
+  return w
+end
+local function screen(name)
+  return {
+    name = function() return name end,
+    fullFrame = function() return { x = 0, y = 0, w = 5120, h = 1440 } end,
+  }
+end
+local G9, MAC = screen("G9"), screen("Built-in Display")
+
 local function fresh(script_exists)
-  rec = { binds = {}, alerts = {}, tasks = {}, timers = {} }
+  rec = { binds = {}, alerts = {}, tasks = {}, timers = {}, watch = {}, screens = { G9, MAC } }
   hs = {
     fs = { attributes = function(path) if script_exists then return { mode = "file" } end return nil end },
     task = {
@@ -32,6 +52,13 @@ local function fresh(script_exists)
     },
     hotkey = { bind = function(mods, key, fn) table.insert(rec.binds, { mods = mods, key = key, fn = fn }) end },
     alert = { show = function(msg, secs) table.insert(rec.alerts, msg) end },
+    application = { watcher = watcher("app", { activated = "activated", launched = "launched" }),
+      frontmostApplication = function() return rec.front end },
+    spaces = { watcher = watcher("space") },
+    caffeinate = { watcher = watcher("wake", { systemDidWake = "wake", systemWillSleep = "sleep" }) },
+    screen = { watcher = watcher("screen"), allScreens = function() return rec.screens end,
+      mainScreen = function() return rec.main or G9 end },
+    uielement = { watcher = { windowResized = "resized", windowMoved = "moved", focusedWindowChanged = "focused" } },
   }
   -- Load as a module (hs.task present, so it calls M.load(); start fresh tables).
   return dofile("hammerspoon/g9-mode.lua")
@@ -98,6 +125,262 @@ M = fresh(false)
 check("a missing script starts no task", #rec.tasks == 0)
 check("a missing script shows 'not found'", alerted("not found"))
 check("a missing script binds nothing", #rec.binds == 0)
+
+-- Automatic switching ------------------------------------------------------
+
+local LIST = "photo\tctrl+alt+cmd+P\tx\tLightroom, Plex (full screen)\n"
+  .. "hdr\tctrl+alt+cmd+H\tx\t\n"
+  .. "work\tctrl+alt+cmd+W\tx\teverything else\n"
+local files
+
+-- An application stub; opts: full, fills (covers the screen without macOS full
+-- screen), on (its screen), bundle, nowin.
+local function app(name, opts)
+  opts = opts or {}
+  local on = opts.on or G9
+  local win = {
+    isFullScreen = function() return opts.full or false end,
+    screen = function() return on end,
+    frame = function()
+      if opts.full or opts.fills then return { x = 0, y = 0.5, w = 5120, h = 1440 } end
+      return { x = 0, y = 25, w = 5120, h = 1415 }
+    end,
+  }
+  return {
+    name = function() return name end,
+    bundleID = function() return opts.bundle or ("id." .. name) end,
+    focusedWindow = function() if opts.nowin then return nil end return win end,
+    newWatcher = function(_, fn)
+      local w = {}
+      function w:start(events) rec.watch.win = fn; rec.win_events = events; return self end
+      function w:stop() rec.watch.win = nil end
+      return w
+    end,
+  }
+end
+-- state(mode, by, change): what the state file says.
+local function state(mode, by, change)
+  files.state = ("mode = %s\nby = %s\nchange = %d\n"):format(mode, by, change)
+end
+-- autos(): how many automatic switches were started; last(): the latest task.
+local function autos()
+  local n = 0
+  for _, t in ipairs(rec.tasks) do if t.args[1] == "--auto" then n = n + 1 end end
+  return n
+end
+local function last() return rec.tasks[#rec.tasks] end
+local function last_args() return table.concat(last().args, " ") end
+-- wait(sec): run the timers of that length that are still armed.
+local function wait(sec)
+  for _, t in ipairs({ table.unpack(rec.timers) }) do
+    if t.sec == (sec or 2) and not t.stopped and not t.fired then t.fired = true; t.fn() end
+  end
+end
+local function armed()
+  for _, t in ipairs(rec.timers) do if t.sec == 2 and not t.stopped and not t.fired then return true end end
+  return false
+end
+-- go(a): bring an application to the front, without waiting.
+local function go(a) rec.front = a; rec.watch.app(a.name(), "activated", a) end
+-- settle(code, mode, by, change): end the running switch, and record it.
+local function settle(code, mode, by, change)
+  if mode then state(mode, by, change) end
+  last().cb(code, "", code == 1 and "boom" or "")
+end
+local function press(key) for _, b in ipairs(rec.binds) do if b.key == key then b.fn() end end end
+-- ready(list, first, mode, by, change): the module loaded, with an application
+-- in front and a state; the check at load has not run yet.
+local function ready(first, mode, by, change, list)
+  local m = fresh(true)
+  files = { display = "G9\n" }
+  if mode then state(mode, by, change) end
+  m.read = function(path) return files[path:match("[^/]+$")] end
+  rec.front = first
+  rec.tasks[1].cb(0, list or LIST, "")
+  return m
+end
+local LR, WEB, MAIL = app("Lightroom"), app("Safari"), app("Mail")
+local PLEX, FILM = app("Plex"), app("Plex", { full = true })
+-- at_work(): work is on, Safari in front, nothing pending.
+local function at_work() local m = ready(WEB, "work", "auto", 4); wait(); return m end
+
+print("rules: parse")
+M = fresh(true)
+modes = M.parse(LIST)
+check("a plain rule, in lower case", modes and modes[1].rules[1].app == "lightroom" and modes[1].rules[1].full == false)
+check("a full-screen rule", modes and modes[1].rules[2].app == "plex" and modes[1].rules[2].full == true)
+check("a mode without rules", modes and #modes[2].rules == 0 and not modes[2].fallback)
+check("the fallback", modes and modes[3].fallback == true and #modes[3].rules == 0)
+modes = M.parse("photo\tctrl+alt+cmd+P\tx\n")
+check("three fields give no rules", modes and #modes[1].rules == 0 and modes[1].fallback == false)
+
+print("rules: state file")
+local st = M.parse_state("mode = hdr\nby = hand\nchange = 041\nbrightness = 22\nnew = 1\n")
+check("a full state file", st.mode == "hdr" and st.by == "hand" and st.change == 41 and st.brightness == 22)
+st = M.parse_state(nil)
+check("no state file: change 0, no mode", st.change == 0 and st.mode == nil and st.by == nil)
+st = M.parse_state("mode = hdr\nby = hand\nchange = x\n")
+check("a damaged state file counts as none", st.change == 0 and st.mode == nil and st.by == nil)
+st = M.parse_state("mode = hdr\nby = hand\nchange = 4\nbrightness = 900\n")
+check("a bad brightness drops only itself", st.mode == "hdr" and st.brightness == nil)
+
+print("rules: pick")
+modes = M.parse("a\t\tx\tPlex, com.x.Y\nb\t\tx\tplex (full screen)\nc\t\tx\teverything else\n")
+local function pick(name, bundle, full) return M.pick(modes, { name = name, bundle = bundle, full = full }) end
+check("a name in another case", pick("PLEX", "", false) == "a")
+check("a bundle ID", pick("Why", "com.x.y", false) == "a")
+check("a full-screen rule beats a plain one in an earlier mode", pick("Plex", "", true) == "b")
+check("a plain rule also counts in full screen", pick("Why", "com.x.Y", true) == "a")
+check("the fallback for anything else", pick("Safari", "com.apple.Safari", true) == "c")
+
+print("automatic: start")
+ready(LR, "work", "auto", 4, "photo\tctrl+alt+cmd+P\tx\t\nwork\tctrl+alt+cmd+W\tx\t\n")
+check("no rules: no watchers", next(rec.watch) == nil)
+check("no rules: no timer beyond today's", #rec.timers == 1)
+press("P")
+check("no rules: the hotkey still works", last_args() == "photo")
+
+ready(LR, "work", "auto", 4)
+check("loading waits before it switches", autos() == 0 and armed())
+wait()
+check("loading switches for the app in front", autos() == 1 and last_args() == "--auto 4 photo")
+ready(LR); wait()
+check("without a state file the change is 0", last_args() == "--auto 0 photo")
+
+print("automatic: apps")
+at_work()
+check("the mode that is on is not applied again", autos() == 0)
+go(LR); local first = rec.timers[#rec.timers]
+go(MAIL)
+check("another app restarts the delay", first.stopped)
+wait()
+check("an app that was passed through does nothing", autos() == 0)
+go(LR); wait()
+check("Lightroom switches to photo", autos() == 1 and last_args() == "--auto 4 photo")
+settle(0, "photo", "auto", 5)
+go(WEB); wait()
+check("another app switches back", last_args() == "--auto 5 work")
+at_work()
+rec.front = LR; rec.watch.app("Lightroom", "launched", LR)
+check("an app that only starts is no reason to check", not armed())
+at_work(); go(app("\226\128\142Lightroom")); wait()
+check("an invisible mark before the name is ignored", autos() == 1)
+at_work(); go(app("Lightroom", { nowin = true })); wait()
+check("an app without a window counts", autos() == 1)
+
+print("automatic: full screen")
+at_work(); go(PLEX); wait()
+check("Plex in a window stays in work", autos() == 0)
+rec.front = FILM; rec.watch.space(); wait()
+check("Plex entering full screen switches to photo", last_args() == "--auto 4 photo")
+settle(0, "photo", "auto", 5)
+rec.front = PLEX; rec.watch.win(); wait()
+check("Plex leaving full screen switches to work", last_args() == "--auto 5 work")
+at_work(); go(app("Plex", { fills = true })); wait()
+check("a window that fills the screen counts as full screen", autos() == 1)
+local events = table.concat(rec.win_events or {}, " ")
+check("the front app's windows are watched", events:find("resized") and events:find("moved") and events:find("focused"))
+
+print("automatic: picked by hand")
+ready(WEB, "hdr", "auto", 4); wait(); settle(0, "hdr", "hand", 5)
+local n = autos()
+go(LR); wait(); go(WEB); wait()
+check("a mode picked by hand stays", autos() == n)
+state("work", "hand", 6); go(LR); wait()
+check("picking the fallback by hand resumes", autos() == n + 1 and last_args() == "--auto 6 photo")
+
+ready(WEB, "hdr", "hand", 7); wait()
+check("loading resumes", autos() == 1 and last_args() == "--auto 7 work")
+
+ready(WEB, "work", "auto", 4); wait(); state("hdr", "hand", 7); go(MAIL); wait()
+check("paused before the wake", autos() == 0)
+rec.watch.wake("sleep")
+check("going to sleep is no reason to check", not armed())
+rec.watch.wake("wake"); wait()
+check("waking resumes, with the same app in front", autos() == 1 and last_args() == "--auto 7 work")
+settle(0, "work", "auto", 8); state("hdr", "hand", 9); go(LR); wait()
+check("a new pick after a wake pauses again", autos() == 1)
+
+at_work(); state("gone", "hand", 7); go(LR); wait()
+check("a mode that isn't in the config doesn't pause", autos() == 1)
+
+at_work(); go(LR); press("W")
+check("a hotkey cancels a check that was due", not armed())
+settle(0, "work", "hand", 5)
+rec.watch.space(); wait()
+check("work picked in Lightroom stays while nothing in front changes", autos() == 0)
+go(WEB); wait(); go(LR); wait()
+check("and ends when Lightroom comes back to the front", autos() == 1 and last_args() == "--auto 5 photo")
+
+print("automatic: screens")
+at_work(); go(LR); wait(); settle(0, "photo", "auto", 5)
+n = autos(); go(app("Messages", { on = MAC })); wait()
+check("a window on another screen changes nothing", autos() == n)
+state("work", "hand", 6); go(LR); wait()
+check("and the app on the G9 is still the last one seen", autos() == n)
+at_work(); rec.main = MAC; go(app("Lightroom", { nowin = true })); wait()
+check("no window: the screen with the keyboard counts", autos() == 0)
+at_work(); rec.screens = { screen("Other"), MAC }; go(app("Lightroom", { on = MAC })); wait()
+check("no screen with the G9's name: every screen counts", autos() == 1)
+ready(app("Messages", { on = MAC }), "hdr", "hand", 7); wait()
+check("loading with another screen in front does nothing yet", autos() == 0)
+go(WEB); wait()
+check("and resumes at the first app on the G9", autos() == 1)
+ready(WEB, "work", "auto", 4); wait(); state("hdr", "hand", 7)
+rec.front = app("Messages", { on = MAC }); rec.watch.wake("wake"); wait()
+go(WEB); wait()
+check("waking too, even if that app was in front before", autos() == 1)
+
+at_work(); rec.front = LR; rec.screens = { MAC }; rec.watch.screen()
+check("the G9 going away is no reason to check", not armed())
+rec.screens = { G9, MAC }; rec.watch.screen(); wait()
+check("the G9 coming back is", autos() == 1)
+rec.screens = { MAC }; rec.watch.screen(); rec.screens = { G9, MAC }; rec.watch.screen()
+check("not during a switch, which can cause it", not armed())
+settle(0, "photo", "auto", 5)
+rec.watch.screen()
+check("a screen change with the G9 there all along is none", not armed())
+
+print("automatic: during a switch")
+at_work(); go(LR); wait()
+go(WEB); wait(); go(MAIL); wait()
+check("no second switch while one runs", autos() == 1)
+settle(0, "photo", "auto", 5)
+check("a check follows when it ends", armed())
+wait()
+check("it reads the state again", autos() == 2 and last_args() == "--auto 5 work")
+at_work(); go(LR); wait(); local running = last(); press("H")
+check("a hotkey starts at once during a switch", last_args() == "hdr")
+local hotkey = last()
+go(WEB); running.cb(0, "", ""); wait()
+check("no check until the last switch ends", autos() == 1 and not armed())
+state("hdr", "hand", 6); hotkey.cb(0, "hdr: HDR on.", "")
+check("the hotkey's result is shown", alerted("hdr: HDR on."))
+wait()
+check("the check after it respects the pick", autos() == 1)
+
+print("automatic: results")
+at_work(); go(LR); wait(); settle(0, "photo", "auto", 5)
+check("a switch that works shows nothing", #rec.alerts == 0)
+go(WEB); wait(); settle(3)
+check("exit 3 shows nothing", #rec.alerts == 0)
+at_work(); go(LR); wait(); last().cb(1, "photo: brightness 24.", "boom")
+check("a failure shows the error", #rec.alerts == 1 and alerted("boom"))
+rec.watch.space(); wait(); settle(1)
+check("it is tried again, without a second alert", autos() == 2 and #rec.alerts == 1)
+rec.watch.space(); wait(); settle(0, "photo", "auto", 5)
+go(WEB); wait(); settle(1)
+check("a failure after a success is shown again", #rec.alerts == 2)
+
+at_work(); go(LR); wait(); local hung = last()
+wait(60)
+check("a switch that hangs is stopped after 60 s", hung.terminated and #rec.alerts == 1)
+go(MAIL); wait(); go(LR); wait()
+check("and the next one can start", autos() == 2)
+hung.cb(15, "", "late")
+check("its late answer is ignored", #rec.alerts == 1)
+go(FILM); wait()
+check("and doesn't end the running one", autos() == 2)
 
 print(string.format("\n%d passed, %d failed", pass, fail))
 os.exit(fail == 0 and 0 or 1)
