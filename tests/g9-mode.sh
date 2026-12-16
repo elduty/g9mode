@@ -44,7 +44,9 @@ setup() {
     # G9T_PS: what ps says the lock's holder runs. G9T_BRIGHT: what BetterDisplay
     # reads as the monitor's brightness; "fail" makes the read fail.
     export G9T_PS="" G9T_BRIGHT=""
-    unset G9_LOCK_WAIT
+    # G9T_HANG: a CLI call containing this text never answers.
+    export G9T_HANG=""
+    unset G9_LOCK_WAIT G9_CLI_TIMEOUT
     rm -rf "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$LOG"
     mkdir -p "$HOME/Library/ColorSync/Profiles" "$XDG_CONFIG_HOME/g9-mode"
     printf '%s\n' "$D" > "$XDG_CONFIG_HOME/g9-mode/display"
@@ -52,7 +54,7 @@ setup() {
     : > "$LOG"
     printf '#!/bin/sh\necho %s\n' "$os" > "$BIN/uname"
     # shellcheck disable=SC2016  # $* must reach the stub unexpanded
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; "get "*-hardwareBrightness) [ "$G9T_BRIGHT" = fail ] && exit 4; [ -n "$G9T_BRIGHT" ] && echo "$G9T_BRIGHT";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n[ -n "$G9T_HANG" ] && case "$*" in *"$G9T_HANG"*) exec /bin/sleep 20;; esac\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; "get "*-hardwareBrightness) [ "$G9T_BRIGHT" = fail ] && exit 4; [ -n "$G9T_BRIGHT" ] && echo "$G9T_BRIGHT";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
     # defaults reads $G9T_DEFAULTS (key=value lines); the display has tag 3 and
     # both BetterDisplay brightness settings off unless a case says otherwise.
     export G9T_DEFAULTS="$ROOT/defaults.txt" G9T_IDENTIFIERS="$ROOT/identifiers.txt"
@@ -599,6 +601,28 @@ setup; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 9
 run --auto 5 work
 check "a bad remembered brightness is ignored ($(cat "$LOG"))" has "$(cat "$LOG")" "-hardwareBrightness=35%"
 state_is "a bad remembered brightness doesn't damage the rest" "mode = work" "by = auto" "change = 6"
+
+# The write that should have restored it fails, so the monitor still has the
+# other mode's value. That one must not be taken for the fallback's.
+setup Darwin 0 4; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 22"
+run --auto 5 work
+state_is "a failed restore keeps the remembered brightness" "mode = work" "by = auto" "change = 6" "brightness = 22"
+setup; auto_modes; state "mode = work" "by = auto" "change = 6" "brightness = 22"; G9T_BRIGHT=0.24
+run --auto 6 photo
+state_is "and it is not replaced by the other mode's value" "mode = photo" "by = auto" "change = 7" "brightness = 22"
+setup Darwin 0 4; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 22"
+run work
+state_is "a failed write by hand keeps the config's value" "mode = work" "by = hand" "change = 6" "brightness = 35"
+
+echo "BetterDisplay hangs"
+for hang in -identifiers -hdr; do
+    setup; config "[hdr]" "hdr = on"; export G9_CLI_TIMEOUT=1; G9T_HANG="$hang"
+    began=$SECONDS
+    run --auto 0 hdr
+    check "a call that hangs ($hang) fails the switch (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
+    check "a call that hangs ($hang) is given up soon" [ $((SECONDS - began)) -lt 8 ]
+    check "a call that hangs ($hang) releases the lock" lock_gone
+done
 
 echo "one switch at a time"
 setup; auto_modes; hold_lock "bash /x/bin/g9-mode hdr"

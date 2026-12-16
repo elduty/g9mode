@@ -32,7 +32,8 @@ local G9, MAC = screen("G9"), screen("Built-in Display")
 local function fresh(script_exists)
   rec = { binds = {}, alerts = {}, tasks = {}, timers = {}, watch = {}, screens = { G9, MAC } }
   hs = {
-    fs = { attributes = function(path) if script_exists then return { mode = "file" } end return nil end },
+    fs = { attributes = function(path) if script_exists then return { mode = "file" } end return nil end,
+      symlinkAttributes = function(path) if rec.lock and path:match("/g9%-mode/lock$") then return { mode = "link" } end return nil end },
     task = {
       new = function(path, cb, args)
         local t = { path = path, cb = cb, args = args, terminated = false }
@@ -341,6 +342,42 @@ settle(0, "photo", "auto", 5)
 rec.watch.screen()
 check("a screen change with the G9 there all along is none", not armed())
 
+at_work(); go(LR); wait()
+rec.screens = { MAC }; rec.watch.screen()
+settle(0, "photo", "auto", 5); state("work", "hand", 6)
+rec.screens = { G9, MAC }; rec.watch.screen()
+check("a G9 that a switch blanked is not new when it comes back", not armed())
+rec.screens = { MAC }; rec.watch.screen(); rec.screens = { G9, MAC }; rec.watch.screen()
+check("but it is the next time", armed())
+ready(LR, "work", "auto", 4); rec.screens = { MAC }; rec.watch.screen(); wait()
+rec.screens = { G9, MAC }; rec.watch.screen(); settle(3); wait()
+check("the G9 connecting during a switch that found none: checked again", autos() == 2)
+
+at_work(); go(LR); wait(); local early = last(); press("W")
+rec.screens = { MAC }; rec.watch.screen(); rec.screens = { G9, MAC }; rec.watch.screen()
+early.cb(3, "", ""); settle(0, "work", "hand", 5); wait()
+check("blanked by a hotkey while an automatic switch gave up: the pick stays", autos() == 1)
+ready(LR, "photo", "auto", 4); wait(); rec.screens = { MAC }; rec.watch.screen(); press("W")
+rec.screens = { G9, MAC }; rec.watch.screen(); settle(0, "work", "hand", 5); wait()
+check("the G9 connecting during a hotkey's switch: the pick stays", autos() == 0)
+
+print("automatic: lock screen")
+for _, id in ipairs({ "com.apple.loginwindow", "com.apple.ScreenSaver.Engine" }) do
+  ready(LR, "photo", "auto", 4); wait(); state("work", "hand", 5)
+  go(app("x", { bundle = id })); wait(); go(LR); wait()
+  check(id .. " is not an app to switch for", autos() == 0)
+end
+
+print("automatic: a switch from a terminal")
+ready(WEB, "hdr", "auto", 4); wait(); settle(0, "hdr", "hand", 5); n = autos()
+rec.lock = true; go(LR); wait()
+check("no check while it runs, but another one is due", autos() == n and armed())
+rec.lock = false; state("work", "hand", 6); wait()
+check("then the app in front counts", autos() == n + 1 and last_args() == "--auto 6 photo")
+at_work(); rec.lock = true; go(LR)
+for _ = 1, 20 do wait() end
+check("a lock that stays is left to the script, which can clear it", autos() == 1 and not armed())
+
 print("automatic: during a switch")
 at_work(); go(LR); wait()
 go(WEB); wait(); go(MAIL); wait()
@@ -366,9 +403,11 @@ go(WEB); wait(); settle(3)
 check("exit 3 shows nothing", #rec.alerts == 0)
 at_work(); go(LR); wait(); last().cb(1, "photo: brightness 24.", "boom")
 check("a failure shows the error", #rec.alerts == 1 and alerted("boom"))
-rec.watch.space(); wait(); settle(1)
-check("it is tried again, without a second alert", autos() == 2 and #rec.alerts == 1)
-rec.watch.space(); wait(); settle(0, "photo", "auto", 5)
+rec.watch.win(); wait()
+check("it is not tried again while nothing in front changes", autos() == 1)
+go(WEB); wait(); go(LR); wait(); settle(1)
+check("it is tried again later, without a second alert", autos() == 2 and #rec.alerts == 1)
+go(WEB); wait(); go(LR); wait(); settle(0, "photo", "auto", 5)
 go(WEB); wait(); settle(1)
 check("a failure after a success is shown again", #rec.alerts == 2)
 

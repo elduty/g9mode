@@ -16,6 +16,7 @@ local function xdg(var, default)
 end
 M.script = HOME .. "/.local/bin/g9-mode"
 M.state_file = xdg("XDG_STATE_HOME", "/.local/state") .. "/g9-mode/state"
+M.lock_file = xdg("XDG_STATE_HOME", "/.local/state") .. "/g9-mode/lock"
 M.display_file = xdg("XDG_CONFIG_HOME", "/.config") .. "/g9-mode/display"
 local MODIFIERS = { ctrl = true, alt = true, shift = true, cmd = true }
 M.timeout = 5
@@ -23,6 +24,9 @@ M.timeout = 5
 -- switch may take (the script itself waits up to 30 for another one).
 M.delay = 2
 M.switch_timeout = 60
+-- How often a check is put off for a switch started in a terminal. After that
+-- the script decides; it can tell a lock that was left behind.
+M.lock_waits = 5
 
 -- Automatic switching, set by M.start; nil when no mode has rules.
 local auto
@@ -119,12 +123,15 @@ local function fills(win, screen)
   return true
 end
 
--- front(): the app in front as {name=, bundle=, full=}, or nil if there is none
--- or it is on another screen than the G9. If no screen has the G9's name, every
--- screen counts.
+-- What is in front while the screen is locked. Not something to switch for.
+local LOCK_SCREEN = { ["com.apple.loginwindow"] = true, ["com.apple.ScreenSaver.Engine"] = true }
+
+-- front(): the app in front as {name=, bundle=, full=}, or nil if there is none,
+-- the screen is locked, or it is on another screen than the G9. If no screen has
+-- the G9's name, every screen counts.
 local function front()
   local app = hs.application.frontmostApplication()
-  if not app then return nil end
+  if not app or LOCK_SCREEN[app:bundleID() or ""] then return nil end
   local win = app:focusedWindow()
   local screen = win and win:screen() or hs.screen.mainScreen()
   if auto.g9_there() and not (screen and screen:name() == auto.display) then return nil end
@@ -175,9 +182,9 @@ local function started(on_timeout)
 end
 
 -- failed(msg): an automatic switch failed. Only the first failure is shown,
--- until a switch has worked again.
+-- until a switch has worked again. It is not tried again until something in
+-- front changes, as a try can blank the screen.
 local function failed(msg)
-  auto.context = nil
   if auto.failing then return end
   auto.failing = true
   hs.alert.show("g9-mode: automatic switch failed: " .. msg, 8)
@@ -187,6 +194,7 @@ end
 -- nothing on purpose.
 local function switch(mode, change)
   local task, ended
+  auto.connected = false
   task = hs.task.new(M.script, function(code, out, err)
     if not ended() then return end
     if code == 0 then
@@ -194,6 +202,8 @@ local function switch(mode, change)
     elseif code ~= 3 then
       local e, o = (err or ""):gsub("%s+$", ""), (out or ""):gsub("%s+$", "")
       failed((e ~= "" and e) or (o ~= "" and o) or (mode .. " exited " .. code))
+    elseif auto.connected then
+      schedule(true)
     end
   end, { "--auto", tostring(change), mode })
   ended = started(function()
@@ -222,6 +232,12 @@ function check()
     auto.pending = true
     return
   end
+  if hs.fs.symlinkAttributes(M.lock_file) and auto.waits < M.lock_waits then
+    auto.waits = auto.waits + 1
+    schedule(false)
+    return
+  end
+  auto.waits = 0
   local app = front()
   if not app then return end
   local now = context(app)
@@ -259,7 +275,7 @@ function M.start(modes)
   local any = false
   for _, mode in ipairs(modes) do any = any or #mode.rules > 0 end
   if not any then return end
-  auto = { modes = modes, running = 0, pending = false, forced = false, failing = false }
+  auto = { modes = modes, running = 0, pending = false, forced = false, failing = false, waits = 0 }
   auto.display = (M.read(M.display_file) or ""):match("^[^\r\n]*")
   function auto.g9_there()
     for _, screen in ipairs(hs.screen.allScreens()) do
@@ -284,11 +300,21 @@ function M.start(modes)
   watch(hs.caffeinate, function(event)
     if event == hs.caffeinate.watcher.systemDidWake then resume() end
   end)
-  -- A switch can make the G9 go away and come back; that is no new screen.
+  -- A G9 that goes away during a switch was blanked by it, so its return is no
+  -- reason to check. One that connects during a switch is, if that switch came
+  -- too early to find it.
   watch(hs.screen, function()
-    local there = auto.g9_there()
-    if there and not auto.present and auto.running == 0 then schedule(true) end
+    local there, was = auto.g9_there(), auto.present
     auto.present = there
+    if was and not there then
+      auto.blanked = auto.running > 0
+    elseif there and not was then
+      if auto.running > 0 then
+        auto.connected = not auto.blanked
+      elseif not auto.blanked then
+        schedule(true)
+      end
+    end
   end)
   watch_windows(hs.application.frontmostApplication())
   resume()

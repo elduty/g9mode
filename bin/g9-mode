@@ -52,7 +52,8 @@
 #   by = hand|auto       picked by someone, or by --auto
 #   change = 41          goes up by one each time
 #   brightness = 22      what the monitor had when the `everything else` mode was
-#                        left; --auto puts it back when it returns there
+#                        left; --auto puts it back when it returns there. Kept
+#                        in that mode only if the monitor refused it
 # `lock` next to it is held during a switch, so there is one at a time.
 #
 # Stock G9 firmware answers DDC only on HDMI; over DisplayPort the monitor needs
@@ -77,6 +78,9 @@ LOCK="$STATE_DIR/lock"
 SETTLE="${G9_SETTLE:-2}"
 # Seconds a mode picked by hand waits for a running switch.
 LOCK_WAIT="${G9_LOCK_WAIT:-30}"
+# Seconds one BetterDisplay call may take. A call that never answered would
+# otherwise hold the lock and block every later switch.
+CLI_TIMEOUT="${G9_CLI_TIMEOUT:-10}"
 KNOWN_KEYS="key, apps, hdr, refresh, profile, rgb, black_level, contrast, brightness, volume, local_dimming"
 
 die() { printf 'g9-mode: %s\n' "$*" >&2; exit 1; }
@@ -351,6 +355,23 @@ find_cli() {
     fi
 }
 
+# cli <arguments...>: run the CLI, and fail if it takes over $CLI_TIMEOUT
+# seconds. macOS has no timeout command; perl is part of macOS, and without it
+# the call just has no limit.
+cli() {
+    [[ -x /usr/bin/perl ]] || { "$CLI" "$@"; return; }
+    # shellcheck disable=SC2016  # perl's variables, not the shell's
+    PERL_BADLANG=0 /usr/bin/perl -e '
+        my $limit = shift;
+        defined(my $pid = fork) or exit 1;
+        if (!$pid) { exec { $ARGV[0] } @ARGV; exit 127 }
+        $SIG{ALRM} = sub { kill "KILL", $pid; exit 124 };
+        alarm $limit;
+        waitpid $pid, 0;
+        exit($? & 127 ? 1 : $? >> 8);
+    ' "$CLI_TIMEOUT" "$CLI" "$@"
+}
+
 # displays_tsv: read `get -identifiers` text on stdin (JSON objects joined by
 # "},{", not a valid array) and print one line per object:
 # deviceType<TAB>name<TAB>tagID<TAB>productName<TAB>originalName. A missing
@@ -388,7 +409,7 @@ is_listed() {
 # tag_for <name>: print the tagID of the display called <name>, or return 1.
 tag_for() {
     local ids
-    ids="$("$CLI" get -identifiers)" || return 1
+    ids="$(cli get -identifiers)" || return 1
     printf '%s\n' "$ids" | displays_tsv | N="$1" awk -F'\t' '$2 == ENVIRON["N"] && $3 != "" { print $3; found = 1; exit } END { exit !found }'
 }
 
@@ -746,7 +767,7 @@ display=""
 [[ -r "$DISPLAY_FILE" ]] && IFS= read -r display < "$DISPLAY_FILE"
 [[ -n "$display" ]] || die "no display name in $DISPLAY_FILE: run 'betterdisplaycli get -identifiers' and put the G9's name there"
 
-bd() { "$CLI" "$1" "-name=$display" "${@:2}"; }
+bd() { cli "$1" "-name=$display" "${@:2}"; }
 # BetterDisplay reports fractions (0.35); pct shows them on the monitor's 0-100
 # scale.
 pct() { awk -v v="$1" 'BEGIN { if (v ~ /^[0-9.]+$/) printf "%d", v * 100 + 0.5; else printf "%s", v }'; }
@@ -754,8 +775,9 @@ pct() { awk -v v="$1" 'BEGIN { if (v ~ /^[0-9.]+$/) printf "%d", v * 100 + 0.5; 
 hw() { local v; v="$(bd get "-$1")" || return 1; pct "$v"; }
 
 # apply_mode <i>: apply one mode in the fixed order and print the result. Sets
-# MON_OK to 0 if a monitor write failed, else 1.
-MON_OK=1
+# MON_OK to 0 if a monitor write failed, else 1; BRIGHT_OK likewise for the
+# brightness alone.
+MON_OK=1 BRIGHT_OK=1
 apply_mode() {
     local i="$1" name="${MODE_NAME[$1]}" icc="" protect=SDR ok=1 r g b ld=0
     local -a args=() hand=()
@@ -797,7 +819,7 @@ apply_mode() {
         bd set "-hardwareContrast=${MODE_CONTRAST[i]}%" || { ok=0; hand+=("Contrast ${MODE_CONTRAST[i]}"); }
     fi
     if [[ -n "${MODE_BRIGHT[i]}" ]]; then
-        bd set "-hardwareBrightness=${MODE_BRIGHT[i]}%" || { ok=0; hand+=("Brightness ${MODE_BRIGHT[i]}"); }
+        bd set "-hardwareBrightness=${MODE_BRIGHT[i]}%" || { ok=0 BRIGHT_OK=0; hand+=("Brightness ${MODE_BRIGHT[i]}"); }
     fi
     if [[ -n "${MODE_VOL[i]}" ]]; then
         bd set "-volume=${MODE_VOL[i]}%" || { ok=0; hand+=("Volume ${MODE_VOL[i]}"); }
@@ -829,13 +851,13 @@ switch_mode() {
     read_state
     if [[ -n "$auto" ]]; then
         [[ "$ST_CHANGE" == "$auto" ]] || exit 3
-        ids="$("$CLI" get -identifiers)" || die "BetterDisplay does not answer (is it running with CLI access on?)"
+        ids="$(cli get -identifiers)" || die "BetterDisplay does not answer (is it running with CLI access on?)"
         is_listed "$ids" "$display" || exit 3
     fi
     if [[ -n "$FALLBACK" ]]; then
         if [[ "$i" != "$FALLBACK" ]]; then
             keep="$ST_BRIGHT"
-            if [[ "$ST_MODE" == "${MODE_NAME[FALLBACK]}" ]]; then
+            if [[ "$ST_MODE" == "${MODE_NAME[FALLBACK]}" && -z "$keep" ]]; then
                 keep="$(hw hardwareBrightness)" && level "$keep" || keep=""
             fi
         elif [[ -n "$auto" && -n "$ST_BRIGHT" ]]; then
@@ -843,6 +865,8 @@ switch_mode() {
         fi
     fi
     apply_mode "$i"
+    # The monitor still has the last mode's brightness: keep the right one.
+    [[ "$i" == "$FALLBACK" ]] && (( ! BRIGHT_OK )) && keep="${MODE_BRIGHT[i]}"
     (( lock == 0 )) && write_state "${MODE_NAME[i]}" "$by" "$((ST_CHANGE + 1))" "$keep" || recorded=0
     drop_lock
     if (( ! recorded )); then
