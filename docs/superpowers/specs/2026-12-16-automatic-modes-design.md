@@ -66,19 +66,20 @@ Hammerspoon decides when and which mode; `g9-mode` applies it and records it.
 ### `g9-mode`
 
 - `g9-mode list` gains a fourth tab-separated field: the mode's rules, normalised, or empty.
-- `g9-mode --auto <mode>` applies a mode for Hammerspoon. It differs from `g9-mode <mode>` in what it records, in restoring the remembered brightness, and in exiting 3 without output when the G9 isn't connected.
+- `g9-mode --auto <change> <mode>` applies a mode for Hammerspoon. `<change>` is the number in the state file that Hammerspoon based its decision on, or 0 if there was none. It differs from `g9-mode <mode>` in what it records and in restoring the remembered brightness. It also exits 3, changing nothing and printing nothing, when the G9 isn't connected, another switch is running, or the state file's number is no longer `<change>`.
 - After applying a mode, both forms write `${XDG_STATE_HOME:-~/.local/state}/g9-mode/state`:
 
   ```
   mode = hdr
   by = hand
-  at = 1797380000
+  change = 41
   brightness = 22
   ```
 
-  - `by` is `hand` or `auto`, and `at` is the time in seconds.
+  - `by` is `hand` or `auto`. `change` goes up by one every time a mode is applied.
   - `brightness` is the fallback mode's remembered value. It is read before leaving that mode, kept while in others, and left out if it was never read or the read failed.
 - The file is written to a temporary name and renamed, so a reader never sees half of it. If it can't be written, the mode still counts as applied and a warning is printed.
+- **One switch at a time, whoever starts it.** A lock next to the state file is held from before the file is read until after it is written. `g9-mode <mode>` waits for the lock; `--auto` doesn't wait. So a mode picked in a terminal during an automatic switch is applied after it and wins, and an automatic switch never overrides a pick made after Hammerspoon's decision. A lock left by a process that is no longer running is removed.
 - The file is parsed, never sourced. A missing or damaged file means that the mode is unknown and not picked by hand.
 - G9MODE-17 reads the current mode from the same file.
 
@@ -86,12 +87,12 @@ Hammerspoon decides when and which mode; `g9-mode` applies it and records it.
 
 - It starts watching only if some mode has rules.
 - It checks the rules when the front app changes, the Space changes (entering or leaving full screen does this), the front window enters or leaves full screen, the G9 connects, the Mac wakes, and the module loads. Each event restarts the 2-second timer.
-- When the timer fires, it finds the mode for the front app, reads the state file, and runs `g9-mode --auto <mode>` unless:
+- When the timer fires, it finds the mode for the front app, reads the state file, and runs `g9-mode --auto <change> <mode>` unless:
   - automatic switching is paused: `by = hand` and the mode isn't the fallback;
   - the mode is already on;
   - the front window is on another screen.
-- **Resuming after wake or load.** It remembers the state file's contents at that moment and ignores a pause with exactly those contents. A later pick by hand has a new `at`, so it pauses again. Nothing is written to the file.
-- **One switch at a time.** Events during a switch lead to one more check when it ends. Hotkeys work as today; one pressed during an automatic switch runs when that switch ends.
+- **Resuming after wake or load.** It remembers the state file's `change` number at that moment and ignores a pause with that number. A later pick by hand has a new number, so it pauses again. Nothing is written to the file.
+- Events during a switch lead to one more check when it ends, which reads the state file again. Exit 3 isn't a failure and shows nothing. Hotkeys work as today; one pressed during an automatic switch runs when that switch ends.
 - A screen change caused by the switch itself does not trigger a check. Only the G9 appearing does.
 - A window counts as full screen if macOS says so or if it fills the whole screen, because some players don't use macOS full screen.
 - The G9's screen is the one whose name matches the `display` file. If no screen has that name, windows on every screen count.
@@ -111,7 +112,8 @@ For the pause, a record in a file was chosen over a variable in Hammerspoon, so 
   - the fourth `list` field;
   - the state file after hand and automatic switches, when it is missing or damaged, and when it can't be written;
   - brightness remembered, restored, forgotten, and unreadable;
-  - exit 3 without a G9;
+  - exit 3 without a G9, while another switch holds the lock, and when `change` has moved on;
+  - a pick by hand waiting for a running switch, and a lock left by a dead process;
   - a config without `apps` sends the same commands to BetterDisplay as before.
 - `tests/g9-mode-lua.test.lua`, with stubbed watchers and timers:
   - app and full-screen rules and which one wins;
