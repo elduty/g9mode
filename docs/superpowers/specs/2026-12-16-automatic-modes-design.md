@@ -1,6 +1,6 @@
 # Automatic modes: design
 
-Status: draft, waiting for approval. Ticket: G9MODE-16. Amends `2026-12-14-custom-modes-design.md`.
+Status: approved 2026-12-16. Ticket: G9MODE-16. Amends `2026-12-14-custom-modes-design.md`.
 
 ## Why
 
