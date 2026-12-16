@@ -91,7 +91,7 @@ local_dimming = high
 
 The values above are one monitor's calibration; use your own.
 
-macOS can keep the last SDR profile assigned when HDR turns on, and a profile calibrated in SDR is wrong there. The example gives the `hdr` mode macOS's built-in BT.2020 profile instead. On the maintainer's monitor, Display P3 made everything too red in HDR; BT.2020 looked the same as the monitor's own profile and has the same path on every Mac. In the monitor's menu, use HDR Standard and Color Tone Normal. Use that mode for HDR games and films only; SDR ones look better in a calibrated SDR mode.
+macOS can keep the last SDR profile assigned when HDR turns on, and a profile calibrated in SDR is wrong there. The example gives the `hdr` mode macOS's built-in BT.2020 profile instead. On the maintainer's monitor, Display P3 made everything too red in HDR; BT.2020 looked the same as the monitor's own profile and has the same path on every Mac. In the monitor's menu, use the HDR Standard picture mode. Use that mode for HDR games and films only; SDR ones look better in a calibrated SDR mode.
 
 ### Finding your RGB and brightness
 
