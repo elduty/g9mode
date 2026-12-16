@@ -624,6 +624,15 @@ for hang in -identifiers -hdr; do
     check "a call that hangs ($hang) releases the lock" lock_gone
 done
 
+# What Hammerspoon does after its 60 s: stop a switch that waits for BetterDisplay.
+setup; config "[hdr]" "hdr = on"; export G9_CLI_TIMEOUT=2; G9T_HANG=-hdr
+"$SCRIPT" --auto 0 hdr > /dev/null 2>&1 & stopped=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do lock_there && break; /bin/sleep 0.1; done
+check "the switch to stop holds the lock" lock_there
+kill -TERM "$stopped"; wait "$stopped"; RC=$?
+check "a switch stopped during a hanging call exits by the signal (rc=$RC)" [ "$RC" -eq 143 ]
+check "a switch stopped during a hanging call releases the lock" lock_gone
+
 echo "one switch at a time"
 setup; auto_modes; hold_lock "bash /x/bin/g9-mode hdr"
 run --auto 0 photo

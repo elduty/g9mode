@@ -32,7 +32,8 @@ M.lock_waits = 5
 local auto
 
 -- parse_rules(field): the fourth `list` field to an array of {app=, full=} with
--- the names in lower case, and whether it is the fallback.
+-- the names in lower case, and whether it is the fallback. The script has
+-- trimmed the names, joined them with ", " and normalised "(full screen)".
 local function parse_rules(field)
   if field == "everything else" then return {}, true end
   local rules = {}
@@ -207,6 +208,7 @@ local function switch(mode, change)
     end
   end, { "--auto", tostring(change), mode })
   ended = started(function()
+    -- The script releases its lock when it is stopped (it traps TERM).
     task:terminate()
     failed(mode .. " took more than " .. M.switch_timeout .. " s")
   end)
