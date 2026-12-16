@@ -8,7 +8,7 @@ A mode is a section in a config file, with only the settings you want it to chan
 | --- | --- |
 | photo | HDR off, 120 Hz, `G9-Photo.icc`, its RGB gains and brightness, Local Dimming Off |
 | work | HDR off, 120 Hz, `G9-Work.icc`, its RGB gains and brightness, Local Dimming Off |
-| hdr | HDR on, 120 Hz, the Display P3 profile, Local Dimming High |
+| hdr | HDR on, 120 Hz, the BT.2020 profile, Local Dimming High |
 
 A calibrated ICC profile is only right at the monitor settings it was measured at, so a mode can put the monitor's RGB gains and brightness back where they were during calibration.
 
@@ -85,13 +85,13 @@ local_dimming = off
 key = H
 hdr = on
 refresh = 120
-profile = /System/Library/ColorSync/Profiles/Display P3.icc
+profile = /System/Library/ColorSync/Profiles/ITU-2020.icc
 local_dimming = high
 ```
 
 The values above are one monitor's calibration; use your own.
 
-macOS can keep the last SDR profile assigned when HDR turns on, and a profile calibrated in SDR is wrong there. The example gives the `hdr` mode macOS's built-in Display P3 profile instead. Use that mode for HDR games and films only; SDR ones look better in a calibrated SDR mode.
+macOS can keep the last SDR profile assigned when HDR turns on, and a profile calibrated in SDR is wrong there. The example gives the `hdr` mode macOS's built-in BT.2020 profile instead. On the maintainer's monitor, Display P3 made everything too red in HDR; BT.2020 looked the same as the monitor's own profile and has the same path on every Mac. In the monitor's menu, use HDR Standard and Color Tone Normal. Use that mode for HDR games and films only; SDR ones look better in a calibrated SDR mode.
 
 ### Finding your RGB and brightness
 
