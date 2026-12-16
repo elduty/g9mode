@@ -681,10 +681,12 @@ runs_g9() { [[ "$(ps -p "$1" -o command= 2>/dev/null)" == *g9-mode* ]]; }
 # clear_dead_lock: remove a lock whose holder is gone. Two waiting processes
 # could both find it dead and the slower one delete the other's new lock, so
 # only the one that makes $LOCK.reap may remove it, and it looks again first.
+# That takes milliseconds, so a $LOCK.reap over a minute old was left by a crash.
 clear_dead_lock() {
     local pid
     pid="$(readlink "$LOCK" 2>/dev/null)" || return 0
     runs_g9 "$pid" && return 0
+    [[ -n "$(find "$LOCK.reap" -maxdepth 0 -mmin +1 2>/dev/null)" ]] && rmdir "$LOCK.reap" 2>/dev/null
     mkdir "$LOCK.reap" 2>/dev/null || return 0
     pid="$(readlink "$LOCK" 2>/dev/null)" && ! runs_g9 "$pid" && rm -f "$LOCK"
     rmdir "$LOCK.reap"

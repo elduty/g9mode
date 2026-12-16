@@ -628,6 +628,14 @@ for holder in "" "/usr/sbin/cfprefsd agent"; do
     check "and ours is released (holder now: '$holder')" lock_gone
 done
 
+setup; auto_modes; hold_lock ""; mkdir "$XDG_STATE_HOME/g9-mode/lock.reap"
+run --auto 0 photo
+check "a lock being cleared by another process is left alone (rc=$RC: $OUT)" [ "$RC$OUT" == 3 ]
+touch -t 202601010000 "$XDG_STATE_HOME/g9-mode/lock.reap"
+run --auto 0 photo
+check "unless that process died while clearing it (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+check "and nothing of it is left" lock_gone
+
 setup; config "[hdr]" "hdr = on"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\nkill -TERM "$PPID"\n' > "$BIN/sleep"
