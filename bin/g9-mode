@@ -2,7 +2,7 @@
 # g9-mode: switch a Samsung Odyssey Neo G9 49" between display modes you define.
 #
 #   g9-mode <mode>   apply a mode from the config
-#   g9-mode list     one line per mode: name<TAB>hotkey<TAB>summary
+#   g9-mode list     one line per mode: name<TAB>hotkey<TAB>summary<TAB>apps
 #   g9-mode status   print HDR, refresh rate, colour profile, brightness and RGB
 #   g9-mode setup    first-run checks: BetterDisplay's CLI, the display file,
 #                    BetterDisplay's brightness settings, the config, DDC and the
@@ -15,6 +15,10 @@
 #   config   the modes, one [section] each, with optional `key = value` lines:
 #              key = P              hotkey: ctrl+alt+cmd+P, or a full
 #                                   combination like shift+cmd+W
+#              apps = A, B (full screen)   the apps that switch to this mode:
+#                                   names as the menu bar shows them, or bundle
+#                                   IDs; "everything else" marks the mode for
+#                                   all other apps
 #              hdr = on|off         macOS HDR
 #              refresh = 120        refresh rate in Hz (24-240)
 #              profile = X.icc      ICC profile: a name in ~/Library/ColorSync/
@@ -52,7 +56,7 @@ CONFIG="$CONFIG_DIR/config"
 # Pause after an HDR change: macOS reselects the profile when HDR changes, so a
 # profile applied in the same request can be overwritten. Overridable for tests.
 SETTLE="${G9_SETTLE:-2}"
-KNOWN_KEYS="key, hdr, refresh, profile, rgb, black_level, contrast, brightness, volume, local_dimming"
+KNOWN_KEYS="key, apps, hdr, refresh, profile, rgb, black_level, contrast, brightness, volume, local_dimming"
 
 die() { printf 'g9-mode: %s\n' "$*" >&2; exit 1; }
 
@@ -63,13 +67,16 @@ level() { [[ "$1" =~ ^[0-9]{1,3}$ ]] && (( 10#$1 <= 100 )); }
 # arrays). An unset key is an empty string.
 MODE_NAME=() MODE_KEY=() MODE_HDR=() MODE_REFRESH=() MODE_PROFILE=()
 MODE_RGB=() MODE_BLACK=() MODE_CONTRAST=() MODE_BRIGHT=() MODE_VOL=() MODE_LD=()
+MODE_APPS=()
+# The index of the mode for every app without a rule, or empty.
+FALLBACK=""
 
 # load_modes: read and validate the whole of $CONFIG, or die naming the line.
 load_modes() {
     [[ -e "$CONFIG" ]] || die "no modes defined: create $CONFIG (see the README)"
     [[ -r "$CONFIG" ]] || die "cannot read $CONFIG"
-    local line raw key value n=0 i=-1 j where seen=""
-    local -a rgb
+    local line raw key value n=0 i=-1 j where seen="" item any_apps=""
+    local -a rgb items
     while IFS= read -r raw || [[ -n "$raw" ]]; do
         n=$((n + 1))
         raw="${raw%$'\r'}"
@@ -88,7 +95,7 @@ load_modes() {
             i=$((i + 1))
             MODE_NAME[i]="$key" MODE_KEY[i]="" MODE_HDR[i]="" MODE_REFRESH[i]=""
             MODE_PROFILE[i]="" MODE_RGB[i]="" MODE_BLACK[i]="" MODE_CONTRAST[i]=""
-            MODE_BRIGHT[i]="" MODE_VOL[i]="" MODE_LD[i]=""
+            MODE_BRIGHT[i]="" MODE_VOL[i]="" MODE_LD[i]="" MODE_APPS[i]=""
             seen=" "
             continue
         fi
@@ -108,6 +115,23 @@ load_modes() {
                     [[ "${MODE_KEY[j]}" == "$value" ]] && die "$where: duplicate key $value (also [${MODE_NAME[j]}])"
                 done
                 MODE_KEY[i]="$value"
+                ;;
+            apps)
+                value="$(app_rules "$value")" || die "$where: $value"
+                if [[ "$value" == "everything else" ]]; then
+                    [[ -z "$FALLBACK" ]] || die "$where: duplicate 'everything else' (also [${MODE_NAME[FALLBACK]}])"
+                    FALLBACK="$i"
+                else
+                    any_apps=1
+                    IFS=',' read -r -a items <<< "$value"
+                    for item in "${items[@]}"; do
+                        item="${item# }"
+                        for (( j = 0; j < i; j++ )); do
+                            has_rule "${MODE_APPS[j]}" "$item" && die "$where: duplicate app '$item' (also [${MODE_NAME[j]}])"
+                        done
+                    done
+                fi
+                MODE_APPS[i]="$value"
                 ;;
             hdr)
                 [[ "$value" == on || "$value" == off ]] || die "$where: hdr must be on or off"
@@ -152,6 +176,53 @@ load_modes() {
                 ;;
         esac
     done < "$CONFIG"
+    if [[ -n "$any_apps" && -z "$FALLBACK" ]]; then
+        die "$CONFIG: modes have apps, but none has 'apps = everything else' for the other apps"
+    fi
+}
+
+# lower <text>: ASCII letters in lower case, like Lua's string.lower, so this
+# script and the Hammerspoon module agree on which names are equal.
+lower() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
+
+# has_rule <list> <rule>: succeed if the ", "-joined list has the rule,
+# ignoring case.
+has_rule() { [[ ", $(lower "$1"), " == *", $(lower "$2"), "* ]]; }
+
+# app_rules <value>: print the rules of an `apps` value, normalised and joined
+# with ", ", or print a reason and return 1.
+app_rules() {
+    local item word out="" fallback=""
+    local -a items words
+    # The added comma keeps an empty last item, which read would drop.
+    IFS=',' read -r -a items <<< "$1,"
+    for item in "${items[@]}"; do
+        item="${item#"${item%%[![:space:]]*}"}"
+        item="${item%"${item##*[![:space:]]}"}"
+        word=""
+        if [[ "$item" == *\(*\) ]]; then
+            word="${item##*\(}" word="${word%)}" item="${item%\(*}"
+            item="${item%"${item##*[![:space:]]}"}"
+            read -r -a words <<< "$(lower "$word")"
+            if [[ "${words[*]-}" != "full screen" ]]; then
+                printf "unknown word in brackets: (%s); use (full screen), or the app's bundle ID if the brackets are part of its name" "$word"
+                return 1
+            fi
+            word=" (full screen)"
+        fi
+        [[ -n "$item" ]] || { printf 'empty app name in apps'; return 1; }
+        read -r -a words <<< "$(lower "$item")"
+        if [[ "${words[*]}" == "everything else" ]]; then
+            item="everything else" fallback=1
+        fi
+        has_rule "$out" "$item$word" && { printf "app '%s' is there twice" "$item$word"; return 1; }
+        out="${out:+$out, }$item$word"
+    done
+    if [[ -n "$fallback" && "$out" != "everything else" ]]; then
+        printf "'everything else' must stand alone"
+        return 1
+    fi
+    printf '%s' "$out"
 }
 
 # hotkey <value>: print the canonical combination (modifiers in the order
@@ -553,7 +624,7 @@ esac
 if [[ "$command" == help ]]; then usage; fi
 if [[ "$command" == list ]]; then
     for (( j = 0; j < ${#MODE_NAME[@]}; j++ )); do
-        printf '%s\t%s\t%s\n' "${MODE_NAME[j]}" "${MODE_KEY[j]}" "$(mode_summary "$j")"
+        printf '%s\t%s\t%s\t%s\n' "${MODE_NAME[j]}" "${MODE_KEY[j]}" "$(mode_summary "$j")" "${MODE_APPS[j]}"
     done
     exit 0
 fi

@@ -120,7 +120,7 @@ setup; printf '[a]\r\nkey = Q\r\nbrightness = 7' > "$XDG_CONFIG_HOME/g9-mode/con
 run list
 check "CRLF lines and no final newline parse (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 check "the CRLF value is read cleanly" [ "$(printf '%s\n' "$OUT" | cut -f1,2)" == "$(printf 'a\tctrl+alt+cmd+Q')" ]
-check "the last line without a newline is read ($OUT)" [ "$OUT" == "$(printf 'a\tctrl+alt+cmd+Q\tbrightness 7')" ]
+check "the last line without a newline is read ($OUT)" [ "$OUT" == "$(printf 'a\tctrl+alt+cmd+Q\tbrightness 7\t')" ]
 
 setup; config "[nokey]" "brightness = 5"
 run list
@@ -158,6 +158,38 @@ rejects "a bare key that matches a full combination" "duplicate key" "[a]" "key 
 setup; config "[a]" "key = P" "[b]" "key = shift+cmd+P"
 run list
 check "the same key with different modifiers is allowed (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+
+echo "apps"
+FALLBACK_MODE=("[w]" "apps = everything else")
+# apps_are <name> <apps value> <expected fourth list field>
+apps_are() {
+    setup; config "[p]" "apps = $2" "${FALLBACK_MODE[@]}"
+    run list
+    if [[ $RC -eq 0 && "$(printf '%s\n' "$OUT" | cut -f4 | head -n 1)" == "$3" ]]; then ok "$1"; else bad "$1 (rc=$RC: $OUT)"; fi
+}
+apps_are "names are trimmed and the bracket word is normalised" " Adobe Lightroom Classic ,Plex ( Full Screen )" "Adobe Lightroom Classic, Plex (full screen)"
+apps_are "a bundle ID is kept as it is" "com.adobe.LightroomClassicCC1" "com.adobe.LightroomClassicCC1"
+apps_are "a plain and a full-screen rule for one app" "Plex, Plex (full screen)" "Plex, Plex (full screen)"
+apps_are "brackets inside a name are part of it" "Foo (x) Bar" "Foo (x) Bar"
+setup; config "[p]" "apps = Plex" "[w]" "apps = Everything  Else"
+run list
+check "the fallback is listed as 'everything else' (rc=$RC: $OUT)" [ "$(printf '%s\n' "$OUT" | cut -f4 | tail -n 1)" == "everything else" ]
+rejects "no app name" "empty app name" "[p]" "apps =" "${FALLBACK_MODE[@]}"
+rejects "an empty item" "empty app name" "[p]" "apps = A,,B" "${FALLBACK_MODE[@]}"
+rejects "a trailing comma" "empty app name" "[p]" "apps = A," "${FALLBACK_MODE[@]}"
+rejects "an empty item names the line" "line 2" "[p]" "apps = A," "${FALLBACK_MODE[@]}"
+rejects "brackets without a name" "empty app name" "[p]" "apps = (full screen)" "${FALLBACK_MODE[@]}"
+rejects "the same app twice in one mode" "twice" "[p]" "apps = Plex, plex" "${FALLBACK_MODE[@]}"
+rejects "the same app twice names the line" "line 2" "[p]" "apps = Plex, plex" "${FALLBACK_MODE[@]}"
+rejects "the same app in two modes names the other" "also [a]" "[a]" "apps = Plex" "[b]" "apps = PLEX" "${FALLBACK_MODE[@]}"
+rejects "the same app in two modes names the line" "line 4" "[a]" "apps = Plex" "[b]" "apps = PLEX" "${FALLBACK_MODE[@]}"
+rejects "an unknown word in brackets" "(window)" "[p]" "apps = Plex (window)" "${FALLBACK_MODE[@]}"
+rejects "an unknown word in brackets suggests the bundle ID" "bundle ID" "[p]" "apps = Plex (window)" "${FALLBACK_MODE[@]}"
+rejects "the fallback with an app" "must stand alone" "[w]" "apps = Plex, everything else"
+rejects "the fallback with brackets" "must stand alone" "[w]" "apps = everything else (full screen)"
+rejects "two fallbacks" "duplicate" "[w]" "apps = everything else" "[x]" "apps = everything else"
+rejects "two fallbacks name the line" "line 4" "[w]" "apps = everything else" "[x]" "apps = everything else"
+rejects "rules without a fallback" "apps = everything else" "[a]" "apps = Plex"
 
 echo "modes: validation"
 rejects "an unknown key names the line" "line 3" "[photo]" "key = P" "color = red"

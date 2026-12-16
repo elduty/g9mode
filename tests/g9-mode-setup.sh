@@ -220,7 +220,7 @@ check "starter config written: fixed: and reload Hammerspoon ($OUT)" \
 check "starter config written: the closing list mentions the starter modes ($OUT)" has "$OUT" "the starter modes set only HDR and refresh"
 run list
 check "starter config: list prints both modes ($RC: $OUT)" \
-    bash -c '[[ $1 -eq 0 && "$2" == "$(printf "sdr\tctrl+alt+cmd+S\tHDR off, 120Hz\nhdr\tctrl+alt+cmd+H\tHDR on, 120Hz")" ]]' _ "$RC" "$OUT"
+    bash -c '[[ $1 -eq 0 && "$2" == "$(printf "sdr\tctrl+alt+cmd+S\tHDR off, 120Hz\t\nhdr\tctrl+alt+cmd+H\tHDR on, 120Hz\t")" ]]' _ "$RC" "$OUT"
 check "starter config points to the README" bash -c 'grep -q "README" "$1"' _ "$(CONFIG_PATH)"
 
 fresh; full_fixture
