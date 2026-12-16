@@ -8,6 +8,13 @@
 #                    BetterDisplay's brightness settings, the config, DDC and the
 #                    hotkeys; each step prints ok:, fixed:, todo: or failed:, and
 #                    exit 1 means some step failed
+#   g9-mode --auto <change> <mode>
+#                    for the Hammerspoon module: apply a mode because of the app
+#                    in front. <change> is the number in the state file when that
+#                    was decided, or 0 without one. Exit 3: nothing changed, as
+#                    the G9 isn't connected, another switch is running or
+#                    another mode was applied since. Exit 1 also when a monitor
+#                    write failed.
 #
 # Configuration, in ${XDG_CONFIG_HOME:-~/.config}/g9-mode/:
 #   display  one line: the G9's name exactly as `betterdisplaycli get
@@ -39,6 +46,15 @@
 # brightness, volume, Local Dimming). If a
 # monitor write fails, the mode still succeeds and says what to set by hand.
 #
+# Every applied mode is recorded in ${XDG_STATE_HOME:-~/.local/state}/g9-mode/
+# state, parsed and never sourced:
+#   mode = photo         the mode
+#   by = hand|auto       picked by someone, or by --auto
+#   change = 41          goes up by one each time
+#   brightness = 22      what the monitor had when the `everything else` mode was
+#                        left; --auto puts it back when it returns there
+# `lock` next to it is held during a switch, so there is one at a time.
+#
 # Stock G9 firmware answers DDC only on HDMI; over DisplayPort the monitor needs
 # the DP DDC patch (github.com/zhubaohi/neo-g9-49-dp-ddcci). `g9-mode setup`
 # turns off BetterDisplay's Combined brightness and software adjustments for
@@ -53,9 +69,14 @@ PROFILES="$HOME/Library/ColorSync/Profiles"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/g9-mode"
 DISPLAY_FILE="$CONFIG_DIR/display"
 CONFIG="$CONFIG_DIR/config"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/g9-mode"
+STATE="$STATE_DIR/state"
+LOCK="$STATE_DIR/lock"
 # Pause after an HDR change: macOS reselects the profile when HDR changes, so a
 # profile applied in the same request can be overwritten. Overridable for tests.
 SETTLE="${G9_SETTLE:-2}"
+# Seconds a mode picked by hand waits for a running switch.
+LOCK_WAIT="${G9_LOCK_WAIT:-30}"
 KNOWN_KEYS="key, apps, hdr, refresh, profile, rgb, black_level, contrast, brightness, volume, local_dimming"
 
 die() { printf 'g9-mode: %s\n' "$*" >&2; exit 1; }
@@ -359,6 +380,11 @@ displays_tsv() {
         }'
 }
 
+# is_listed <identifiers> <name>: succeed if a connected display has that name.
+is_listed() {
+    printf '%s\n' "$1" | displays_tsv | N="$2" awk -F'\t' '$1 == "Display" && $2 == ENVIRON["N"] { found = 1 } END { exit !found }'
+}
+
 # tag_for <name>: print the tagID of the display called <name>, or return 1.
 tag_for() {
     local ids
@@ -485,7 +511,7 @@ setup_cmd() {
     current=""
     [[ -r "$DISPLAY_FILE" ]] && IFS= read -r current < "$DISPLAY_FILE"
     if [[ -n "$current" ]]; then
-        if printf '%s\n' "$ids" | displays_tsv | N="$current" awk -F'\t' '$1 == "Display" && $2 == ENVIRON["N"] { found = 1 } END { exit !found }'; then
+        if is_listed "$ids" "$current"; then
             say ok: "$DISPLAY_FILE names the display '$current'"
         else
             say failed: "the name in $DISPLAY_FILE ('$current') matches no display; BetterDisplay shows: $names"
@@ -611,6 +637,87 @@ usage() {
     exit 2
 }
 
+# read_state: set ST_MODE, ST_BY, ST_CHANGE and ST_BRIGHT from the state file.
+# A missing or damaged file means no known mode and change 0; a bad brightness
+# is only left out.
+read_state() {
+    local line key value
+    ST_MODE="" ST_BY="" ST_CHANGE="" ST_BRIGHT=""
+    if [[ -f "$STATE" && -r "$STATE" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            key="${line%% = *}" value="${line#* = }"
+            case "$key" in
+                mode) [[ "$value" =~ ^[a-z0-9][a-z0-9_-]*$ ]] && ST_MODE="$value" ;;
+                by) [[ "$value" == hand || "$value" == auto ]] && ST_BY="$value" ;;
+                change) [[ "$value" =~ ^[0-9]{1,15}$ ]] && ST_CHANGE="$((10#$value))" ;;
+                brightness) level "$value" && ST_BRIGHT="$((10#$value))" ;;
+            esac
+        done < "$STATE"
+    fi
+    if [[ -z "$ST_MODE" || -z "$ST_BY" || -z "$ST_CHANGE" ]]; then
+        ST_MODE="" ST_BY="" ST_CHANGE=0 ST_BRIGHT=""
+    fi
+}
+
+# write_state <mode> <hand|auto> <change> <brightness or "">: replace the state
+# file in one step, so a reader never sees half of it.
+write_state() {
+    local tmp="$STATE.$$"
+    {
+        printf 'mode = %s\nby = %s\nchange = %s\n' "$1" "$2" "$3"
+        if [[ -n "$4" ]]; then printf 'brightness = %s\n' "$4"; fi
+    } 2>/dev/null > "$tmp" && mv -f "$tmp" "$STATE" 2>/dev/null && return 0
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+# The lock is a symbolic link to its holder's process number: making one is a
+# single step that fails if it exists, and macOS has no flock command.
+
+# runs_g9 <pid>: succeed if that process is a g9-mode. The name matters: after
+# a crash or a restart the number can belong to something else.
+runs_g9() { [[ "$(ps -p "$1" -o command= 2>/dev/null)" == *g9-mode* ]]; }
+
+# clear_dead_lock: remove a lock whose holder is gone. Two waiting processes
+# could both find it dead and the slower one delete the other's new lock, so
+# only the one that makes $LOCK.reap may remove it, and it looks again first.
+clear_dead_lock() {
+    local pid
+    pid="$(readlink "$LOCK" 2>/dev/null)" || return 0
+    runs_g9 "$pid" && return 0
+    mkdir "$LOCK.reap" 2>/dev/null || return 0
+    pid="$(readlink "$LOCK" 2>/dev/null)" && ! runs_g9 "$pid" && rm -f "$LOCK"
+    rmdir "$LOCK.reap"
+}
+
+# take_lock <wait|try>: 0 with the lock held, 1 if another switch has it (after
+# $LOCK_WAIT seconds with wait), 2 if the state folder can't be written.
+take_lock() {
+    local deadline=$((SECONDS + LOCK_WAIT))
+    { mkdir -p "$STATE_DIR" && [[ -w "$STATE_DIR" ]]; } 2>/dev/null || return 2
+    trap drop_lock EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    while true; do
+        ln -s "$$" "$LOCK" 2>/dev/null && return 0
+        clear_dead_lock
+        ln -s "$$" "$LOCK" 2>/dev/null && return 0
+        [[ "$1" == wait ]] && (( SECONDS < deadline )) || return 1
+        sleep 1
+    done
+}
+
+# drop_lock: release the lock if this process holds it.
+drop_lock() { [[ "$(readlink "$LOCK" 2>/dev/null)" == "$$" ]] && rm -f "$LOCK"; return 0; }
+
+# --auto <change> <mode>: $auto is the change number, or empty for anything else.
+auto=""
+if [[ "${1:-}" == --auto ]]; then
+    [[ $# -eq 3 && "$2" =~ ^[0-9]{1,15}$ ]] || usage
+    case "$3" in status|list|help|setup) usage ;; esac
+    auto="$((10#$2))"
+    set -- "$3"
+fi
 [[ $# -le 1 ]] || usage
 command="${1:-help}"
 idx=""
@@ -638,8 +745,15 @@ display=""
 [[ -n "$display" ]] || die "no display name in $DISPLAY_FILE: run 'betterdisplaycli get -identifiers' and put the G9's name there"
 
 bd() { "$CLI" "$1" "-name=$display" "${@:2}"; }
+# BetterDisplay reports fractions (0.35); pct shows them on the monitor's 0-100
+# scale.
+pct() { awk -v v="$1" 'BEGIN { if (v ~ /^[0-9.]+$/) printf "%d", v * 100 + 0.5; else printf "%s", v }'; }
+# hw <param>: read one hardware control as 0-100, or fail.
+hw() { local v; v="$(bd get "-$1")" || return 1; pct "$v"; }
 
-# apply_mode <i>: apply one mode in the fixed order and print the result.
+# apply_mode <i>: apply one mode in the fixed order and print the result. Sets
+# MON_OK to 0 if a monitor write failed, else 1.
+MON_OK=1
 apply_mode() {
     local i="$1" name="${MODE_NAME[$1]}" icc="" protect=SDR ok=1 r g b ld=0
     local -a args=() hand=()
@@ -690,6 +804,7 @@ apply_mode() {
         case "${MODE_LD[i]}" in off) ld=0 ;; auto) ld=1 ;; low) ld=2 ;; high) ld=3 ;; esac
         bd set -ddc -vcp=0xE7 "-value=$ld" || { ok=0; hand+=("Local Dimming $(ld_label "${MODE_LD[i]}")"); }
     fi
+    MON_OK="$ok"
     if (( ok )); then
         printf '%s: %s.\n' "$name" "$(mode_summary "$i")"
     else
@@ -697,11 +812,49 @@ apply_mode() {
     fi
 }
 
-if [[ "$command" != status ]]; then
-    apply_mode "$idx"
-    bd_warning
+# switch_mode <i>: apply a mode and record it. See the header for --auto.
+switch_mode() {
+    local i="$1" by=hand wait=wait lock ids keep="" recorded=1
+    [[ -n "$auto" ]] && by=auto wait=try
+    take_lock "$wait"; lock=$?
+    if [[ -n "$auto" ]]; then
+        (( lock == 1 )) && exit 3
+        # Unrecorded, the same switch would be made again at every app change.
+        (( lock == 2 )) && die "cannot write to $STATE_DIR; automatic switching needs it"
+    elif (( lock == 1 )); then
+        die "another switch is still running; if none is, remove $LOCK"
+    fi
+    read_state
+    if [[ -n "$auto" ]]; then
+        [[ "$ST_CHANGE" == "$auto" ]] || exit 3
+        ids="$("$CLI" get -identifiers)" || die "BetterDisplay does not answer (is it running with CLI access on?)"
+        is_listed "$ids" "$display" || exit 3
+    fi
+    if [[ -n "$FALLBACK" ]]; then
+        if [[ "$i" != "$FALLBACK" ]]; then
+            keep="$ST_BRIGHT"
+            if [[ "$ST_MODE" == "${MODE_NAME[FALLBACK]}" ]]; then
+                keep="$(hw hardwareBrightness)" && level "$keep" || keep=""
+            fi
+        elif [[ -n "$auto" && -n "$ST_BRIGHT" ]]; then
+            MODE_BRIGHT[i]="$ST_BRIGHT"
+        fi
+    fi
+    apply_mode "$i"
+    (( lock == 0 )) && write_state "${MODE_NAME[i]}" "$by" "$((ST_CHANGE + 1))" "$keep" || recorded=0
+    drop_lock
+    if (( ! recorded )); then
+        printf 'Warning: could not record the mode in %s\n' "$STATE" >&2
+    fi
+    if [[ -n "$auto" ]]; then
+        (( MON_OK && recorded )) || exit 1
+    else
+        bd_warning
+    fi
     exit 0
-fi
+}
+
+[[ "$command" == status ]] || switch_mode "$idx"
 
 # status. Read into variables first: a failure inside printf's $(...) would be
 # swallowed, and status exists to surface exactly that misconfiguration.
@@ -710,11 +863,7 @@ hdr="$(bd get -hdr)" || die "could not read HDR $hint"
 rate="$(bd get -refreshRate)" || die "could not read the refresh rate $hint"
 profile="$(bd get -colorProfileURL)" || die "could not read the colour profile $hint"
 # The monitor values are optional: without DDC (for example over DisplayPort on
-# stock firmware) the reads fail. BetterDisplay reports fractions (0.35); show
-# them on the monitor's 0-100 scale.
-pct() { awk -v v="$1" 'BEGIN { if (v ~ /^[0-9.]+$/) printf "%d", v * 100 + 0.5; else printf "%s", v }'; }
-# hw <param>: read one hardware control as 0-100, or fail.
-hw() { local v; v="$(bd get "-$1")" || return 1; pct "$v"; }
+# stock firmware) the reads fail.
 if brightness="$(hw hardwareBrightness)" && contrast="$(hw hardwareContrast)" \
     && red="$(hw redHardwareGain)" && green="$(hw greenHardwareGain)" && blue="$(hw blueHardwareGain)" \
     && bred="$(hw redHardwareBlackLevel)" && bgreen="$(hw greenHardwareBlackLevel)" && bblue="$(hw blueHardwareBlackLevel)"; then

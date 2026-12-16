@@ -40,14 +40,19 @@ setup() {
     local os="${1:-Darwin}" rc="${2:-0}" ddc_rc="${3:-${2:-0}}" ld_rc="${4:-${3:-${2:-0}}}"
     export HOME="$ROOT/home"
     export XDG_CONFIG_HOME="$ROOT/config"
-    rm -rf "$HOME" "$XDG_CONFIG_HOME" "$LOG"
+    export XDG_STATE_HOME="$ROOT/state"
+    # G9T_PS: what ps says the lock's holder runs. G9T_BRIGHT: what BetterDisplay
+    # reads as the monitor's brightness; "fail" makes the read fail.
+    export G9T_PS="" G9T_BRIGHT=""
+    unset G9_LOCK_WAIT
+    rm -rf "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$LOG"
     mkdir -p "$HOME/Library/ColorSync/Profiles" "$XDG_CONFIG_HOME/g9-mode"
     printf '%s\n' "$D" > "$XDG_CONFIG_HOME/g9-mode/display"
     example_modes
     : > "$LOG"
     printf '#!/bin/sh\necho %s\n' "$os" > "$BIN/uname"
     # shellcheck disable=SC2016  # $* must reach the stub unexpanded
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; "get "*-hardwareBrightness) [ "$G9T_BRIGHT" = fail ] && exit 4; [ -n "$G9T_BRIGHT" ] && echo "$G9T_BRIGHT";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
     # defaults reads $G9T_DEFAULTS (key=value lines); the display has tag 3 and
     # both BetterDisplay brightness settings off unless a case says otherwise.
     export G9T_DEFAULTS="$ROOT/defaults.txt" G9T_IDENTIFIERS="$ROOT/identifiers.txt"
@@ -58,7 +63,9 @@ setup() {
     chmod +x "$BIN/defaults"
     rm -f "$ROOT/sleep.log"
     printf '#!/bin/sh\necho "$*" >> "%s"\n' "$ROOT/sleep.log" > "$BIN/sleep"
-    chmod +x "$BIN/uname" "$BIN/betterdisplaycli" "$BIN/sleep"
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n[ -n "$G9T_PS" ] || exit 1\necho "$G9T_PS"\n' > "$BIN/ps"
+    chmod +x "$BIN/uname" "$BIN/betterdisplaycli" "$BIN/sleep" "$BIN/ps"
     export PATH="$BIN:/usr/bin:/bin"
     export G9_SETTLE=0
 }
@@ -78,6 +85,25 @@ example_modes() {
         "" \
         "[play]" "key = G" "hdr = on" "refresh = 120" "local_dimming = high"
 }
+
+# Three modes with rules, for the automatic switching cases.
+auto_modes() {
+    config "[photo]" "brightness = 24" "apps = Lightroom" "[hdr]" "brightness = 100" \
+        "[work]" "brightness = 35" "apps = everything else"
+}
+# state <lines...>: write the state file. state_is <name> <lines...>: it must
+# hold exactly these lines.
+state() { mkdir -p "$XDG_STATE_HOME/g9-mode"; printf '%s\n' "$@" > "$XDG_STATE_HOME/g9-mode/state"; }
+state_is() {
+    local name="$1" want got; shift
+    want="$(printf '%s\n' "$@")"
+    got="$(cat "$XDG_STATE_HOME/g9-mode/state" 2>&1)"
+    if [[ "$got" == "$want" ]]; then ok "$name"; else bad "$name (got: $got)"; fi
+}
+# hold_lock <what ps says>: a lock left by process 4242.
+hold_lock() { mkdir -p "$XDG_STATE_HOME/g9-mode"; ln -s 4242 "$XDG_STATE_HOME/g9-mode/lock"; G9T_PS="$1"; }
+lock_there() { [[ -L "$XDG_STATE_HOME/g9-mode/lock" ]]; }
+lock_gone() { [[ ! -L "$XDG_STATE_HOME/g9-mode/lock" && ! -e "$XDG_STATE_HOME/g9-mode/lock.reap" ]]; }
 
 run() { OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
 
@@ -437,6 +463,178 @@ if [[ -z "$HOME_BIN_CHECK" && ! -x /opt/homebrew/bin/betterdisplaycli && ! -x /u
     check "a missing betterdisplaycli fails with its name (rc=$RC: $OUT)" [ "$RC" -ne 0 ]
     check "the error names betterdisplaycli" has "$OUT" "betterdisplaycli"
 fi
+
+echo "state file"
+setup; auto_modes
+run photo
+check "a mode by hand exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+state_is "a first switch by hand is recorded" "mode = photo" "by = hand" "change = 1"
+expect_log "a first switch by hand reads no brightness" "set -name=$D -hardwareBrightness=24%" "get -identifiers"
+check "nothing but the state file is left behind" [ "$(ls -A "$XDG_STATE_HOME/g9-mode")" == state ]
+
+setup; state "mode = play" "by = auto" "change = 08"; config "[a]" "brightness = 1"
+run a
+state_is "the counter is decimal, even with a leading zero" "mode = a" "by = hand" "change = 9"
+expect_log "without apps, nothing more is sent" "set -name=$D -hardwareBrightness=1%" "get -identifiers"
+
+# damaged <name> <state lines...>: the file counts as missing.
+damaged() {
+    local name="$1"; shift
+    setup; auto_modes; state "$@"
+    run photo
+    state_is "$name" "mode = photo" "by = hand" "change = 1"
+}
+damaged "an empty state file counts as missing" ""
+damaged "an unknown by counts as missing" "mode = work" "by = maybe" "change = 7"
+damaged "a bad change counts as missing" "mode = work" "by = auto" "change = x"
+damaged "a missing mode counts as missing" "by = auto" "change = 7" "brightness = 20"
+# shellcheck disable=SC2016  # the $() must reach the file unexpanded
+damaged "a command in the state file is not run" 'mode = $(touch pwned)' "by = auto" "change = 7"
+check "no file was made by the state file" [ ! -e pwned ]
+
+setup; auto_modes; rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME"; : > "$XDG_STATE_HOME/g9-mode"
+run photo
+check "an unwritable state folder: the mode still applies (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+check "an unwritable state folder: a warning ($OUT)" has "$OUT" "Warning"
+expect_log "an unwritable state folder: the mode is sent" "set -name=$D -hardwareBrightness=24%" "get -identifiers"
+run --auto 0 photo
+check "an unwritable state folder: --auto fails (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
+check "an unwritable state folder: --auto names it ($OUT)" has "$OUT" "$XDG_STATE_HOME/g9-mode"
+check "an unwritable state folder: --auto sets nothing" [ "$(grep -c '^set' "$LOG")" -eq 1 ]
+
+setup Darwin 3; config "[hdr]" "hdr = on"; state "mode = work" "by = auto" "change = 4"
+run hdr
+check "a failed mode exits 1 (rc=$RC)" [ "$RC" -eq 1 ]
+state_is "a failed mode is not recorded" "mode = work" "by = auto" "change = 4"
+check "a failed mode releases the lock" lock_gone
+
+echo "--auto"
+setup; auto_modes
+run --auto 0 photo
+check "--auto exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+state_is "--auto is recorded as auto" "mode = photo" "by = auto" "change = 1"
+check "--auto releases the lock" lock_gone
+
+setup; auto_modes; state "mode = photo" "by = hand" "change = 7"
+run --auto 6 work
+check "a change that moved on exits 3 silently (rc=$RC: $OUT)" [ "$RC$OUT" == 3 ]
+expect_log "a change that moved on sends nothing"
+state_is "a change that moved on records nothing" "mode = photo" "by = hand" "change = 7"
+
+setup; auto_modes
+printf '{ "name" : "Some Other", "deviceType" : "Display", "tagID" : "9" }\n' > "$G9T_IDENTIFIERS"
+run --auto 0 photo
+check "no G9 exits 3 silently (rc=$RC: $OUT)" [ "$RC$OUT" == 3 ]
+expect_log "no G9 sets nothing" "get -identifiers"
+check "no G9 records nothing" [ ! -e "$XDG_STATE_HOME/g9-mode/state" ]
+
+setup Darwin 3; auto_modes
+run --auto 0 photo
+check "BetterDisplay not answering is a failure (rc=$RC)" [ "$RC" -eq 1 ]
+check "BetterDisplay not answering is named ($OUT)" has "$OUT" "BetterDisplay"
+
+setup Darwin 0 4; auto_modes
+run --auto 0 photo
+check "a failed monitor write makes --auto exit 1 (rc=$RC)" [ "$RC" -eq 1 ]
+check "a failed monitor write says what to set ($OUT)" has "$OUT" "by hand"
+state_is "a failed monitor write is still recorded" "mode = photo" "by = auto" "change = 1"
+setup Darwin 0 4; auto_modes
+run photo
+check "a failed monitor write by hand still exits 0 (rc=$RC)" [ "$RC" -eq 0 ]
+state_is "a failed monitor write by hand is recorded" "mode = photo" "by = hand" "change = 1"
+
+setup; auto_modes; defaults_both on
+run --auto 0 photo
+check "--auto leaves out the BetterDisplay warning ($OUT)" lacks "$OUT" "Warning"
+
+# bad_auto <name> <arguments...>: a usage error that sends nothing.
+bad_auto() {
+    local name="$1"; shift
+    setup; auto_modes
+    run "$@"
+    if [[ $RC -eq 2 && ! -s "$LOG" ]]; then ok "$name"; else bad "$name (rc=$RC: $OUT)"; fi
+}
+bad_auto "--auto alone" --auto
+bad_auto "--auto without a mode" --auto 0
+bad_auto "--auto with a change that isn't a number" --auto x photo
+bad_auto "--auto with an unknown mode" --auto 0 nosuch
+bad_auto "--auto with an extra argument" --auto 0 photo extra
+
+echo "remembered brightness"
+setup; auto_modes; state "mode = work" "by = auto" "change = 4"; G9T_BRIGHT=0.22
+run --auto 4 photo
+expect_log "leaving the fallback reads the brightness first" \
+    "get -identifiers" "get -name=$D -hardwareBrightness" "set -name=$D -hardwareBrightness=24%"
+state_is "leaving the fallback remembers it" "mode = photo" "by = auto" "change = 5" "brightness = 22"
+run --auto 5 work
+check "an automatic return restores it ($OUT)" has "$(cat "$LOG")" "-hardwareBrightness=22%"
+state_is "after a return nothing is remembered" "mode = work" "by = auto" "change = 6"
+
+setup; auto_modes; state "mode = work" "by = hand" "change = 4"; G9T_BRIGHT=0.22
+run photo
+state_is "leaving the fallback by hand remembers it too" "mode = photo" "by = hand" "change = 5" "brightness = 22"
+
+setup; config "[photo]" "apps = Lightroom" "[work]" "apps = everything else"
+state "mode = photo" "by = auto" "change = 5" "brightness = 22"
+run --auto 5 work
+expect_log "it is restored for a fallback without a brightness" "get -identifiers" "set -name=$D -hardwareBrightness=22%"
+
+setup; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 22"
+run work
+expect_log "the fallback by hand uses the config's brightness" "set -name=$D -hardwareBrightness=35%" "get -identifiers"
+state_is "the fallback by hand forgets it" "mode = work" "by = hand" "change = 6"
+
+setup; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 22"
+run hdr
+state_is "it is kept between two other modes" "mode = hdr" "by = hand" "change = 6" "brightness = 22"
+
+for value in fail x 1.5; do
+    setup; auto_modes; state "mode = work" "by = auto" "change = 4"; G9T_BRIGHT="$value"
+    run --auto 4 photo
+    check "an unreadable brightness ($value) doesn't stop the switch (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+    state_is "an unreadable brightness ($value) is left out" "mode = photo" "by = auto" "change = 5"
+done
+
+setup; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 900"
+run --auto 5 work
+check "a bad remembered brightness is ignored ($(cat "$LOG"))" has "$(cat "$LOG")" "-hardwareBrightness=35%"
+state_is "a bad remembered brightness doesn't damage the rest" "mode = work" "by = auto" "change = 6"
+
+echo "one switch at a time"
+setup; auto_modes; hold_lock "bash /x/bin/g9-mode hdr"
+run --auto 0 photo
+check "--auto during a switch exits 3 silently (rc=$RC: $OUT)" [ "$RC$OUT" == 3 ]
+check "--auto during a switch leaves its lock" lock_there
+expect_log "--auto during a switch sends nothing"
+
+setup; auto_modes; hold_lock "bash /x/bin/g9-mode hdr"
+# The running switch ends while this one waits.
+printf '#!/bin/sh\nrm "%s/lock"\nprintf "mode = photo\\nby = auto\\nchange = 8\\n" > "%s/state"\n' "$XDG_STATE_HOME/g9-mode" "$XDG_STATE_HOME/g9-mode" > "$BIN/sleep"
+run work
+check "a mode by hand waits for a running switch (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+state_is "a mode by hand is applied after it and wins" "mode = work" "by = hand" "change = 9"
+
+setup; auto_modes; hold_lock "bash /x/bin/g9-mode hdr"; export G9_LOCK_WAIT=0
+run work
+check "waiting by hand ends (rc=$RC)" [ "$RC" -eq 1 ]
+check "waiting by hand ends with the lock's name ($OUT)" has "$OUT" "$XDG_STATE_HOME/g9-mode/lock"
+check "waiting by hand leaves the lock" lock_there
+expect_log "waiting by hand sends nothing"
+
+for holder in "" "/usr/sbin/cfprefsd agent"; do
+    setup; auto_modes; hold_lock "$holder"
+    run --auto 0 photo
+    check "a lock left behind is removed (holder now: '$holder', rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+    check "and ours is released (holder now: '$holder')" lock_gone
+done
+
+setup; config "[hdr]" "hdr = on"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nkill -TERM "$PPID"\n' > "$BIN/sleep"
+run hdr
+check "a switch that is stopped exits non-zero (rc=$RC)" [ "$RC" -ne 0 ]
+check "a switch that is stopped releases the lock" lock_gone
+check "a switch that is stopped records nothing" [ ! -e "$XDG_STATE_HOME/g9-mode/state" ]
 
 echo "status"
 setup
