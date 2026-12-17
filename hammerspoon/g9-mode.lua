@@ -154,16 +154,18 @@ end
 
 -- film_line(line): what a line of Plex's log says about the film: true for one in
 -- HDR, false for one in SDR or the end of one, nil for nothing. The player gives
--- the colours as primaries/matrix/transfer curve, when the film loads and when
--- its video output starts:
---   [MPVEngine/mpv] vf: [in] 3840x2160 videotoolbox[p010] bt.2020/bt.2020/pq/...
+-- the colours as matrix/primaries/transfer curve, when the film loads and when
+-- its video output starts, and a line whenever a film is unloaded:
+--   [MPVEngine/mpv] vf: [in] 3840x2160 videotoolbox[p010] bt.2020-ncl/bt.2020/pq/...
+--   [MPVEngine/mpv] cplayer: EOF code: 4
 local function film_line(line)
-  if not line:find("[MPVEngine", 1, true) then return nil end
-  local text = line:match("%[MPVEngine/mpv%] vf: %[in%] (.*)") or line:match("%[MPVEngine/mpv%] vo/libmpv: reconfig to (.*)")
+  local said = line:match("%[MPVEngine/mpv%] (.*)")
+  if not said then return nil end
+  if said:find("^cplayer: EOF code:") then return false end
+  local text = said:match("^vf: %[in%] (.*)") or said:match("^vo/libmpv: reconfig to (.*)")
   local curve = text and text:match(" [%w.-]+/[%w.-]+/([%w.-]+)/")
-  if curve then return curve == "pq" or curve == "hlg" end
-  if line:lower():find("%[mpvengine%].*%f[%w]stopped%f[%W]") then return false end
-  return nil
+  if not curve then return nil end
+  return curve == "pq" or curve == "hlg"
 end
 
 -- read_film(pid): whether Plex plays an HDR film, from what its log has gained

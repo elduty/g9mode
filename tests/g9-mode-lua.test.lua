@@ -311,14 +311,16 @@ local FILMS = "photo\tctrl+alt+cmd+P\tx\tPlex (full screen)\n"
   .. "hdr\tctrl+alt+cmd+H\tx\tplex (HDR film)\n"
   .. "work\tctrl+alt+cmd+W\tx\teverything else\n"
 local LOG = os.tmpname()
--- The lines as Plex 2026-12 writes them.
+-- The lines are from a real log of Plex for Mac, December 2026.
 local function line(tag, text) return "Dec 17, 2026 21:48:47.561 [0x17036b000] DEBUG - [" .. tag .. "] " .. text .. "\n" end
 local function colours(trc)
-  local p = trc == "bt.1886" and "bt.709" or "bt.2020"
-  return "3840x2160 videotoolbox[p010] " .. p .. "/" .. p .. "/" .. trc .. "/limited/display CL=mpeg2/4/h264 crop=3840x2160+0+0"
+  if trc == "bt.1886" then return "1920x1080 videotoolbox[nv12] bt.709/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=1920x1080+0+0" end
+  return "3840x2160 videotoolbox[p010] bt.2020-ncl/bt.2020/" .. trc .. "/limited/display CL=uhd crop=3840x2160+0+0"
 end
 local function film(trc) return line("MPVEngine/mpv", "vf: [in] " .. colours(trc)) end
-local STOP = line("MPVEngine", "Playback stopped")
+-- mpv gives a reason: 4 for a stop, as here, and 1 for the end of the film.
+local function eof(code) return line("MPVEngine/mpv", "cplayer: EOF code: " .. code) end
+local STOP = eof(4) .. line("MPVEngine", "Playback stopped externally.")
 local function put(how, ...)
   local f = assert(io.open(LOG, how))
   f:write(...)
@@ -365,8 +367,11 @@ log(film("pq"), film("bt.1886")); films(FILM)
 check("the last film counts", last_args() == "--auto 4 photo")
 log(film("pq"), STOP); films(FILM)
 check("a film that was stopped doesn't", last_args() == "--auto 4 photo")
-log(film("pq"), line("MPVEngine", "Paused"), line("MPVEngine/mpv", "eof")); films(FILM)
-check("pausing keeps it, and so does an end of the buffer", last_args() == "--auto 4 hdr")
+log(film("pq"), eof(1)); films(FILM)
+check("nor does one that played to its end", last_args() == "--auto 4 photo")
+log(film("pq"), line("MPVEngine/mpv", "ao/coreaudio: Stopping audio unit due to idle timeout"),
+  line("MPVEngine/mpv", "mkv: cached range 0: 0.000000 <-> 55.931000 (bof=1, eof=0)")); films(FILM)
+check("pausing keeps it, and so does reading ahead", last_args() == "--auto 4 hdr")
 os.remove(LOG); films(FILM)
 check("no log: photo", last_args() == "--auto 4 photo" and #rec.alerts == 0)
 log(film("pq")); films(FILM, "hdr"); os.remove(LOG); look(); wait()
