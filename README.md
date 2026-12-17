@@ -45,7 +45,7 @@ Everything lives in `~/.config/g9-mode/` (or `$XDG_CONFIG_HOME/g9-mode/`).
 betterdisplaycli get -identifiers
 ```
 
-`config`: your modes. Each `[name]` starts a mode (lower-case letters, digits, `-` and `_`; `status`, `list`, `help` and `setup` are commands, so a mode named `setup` fails to load with an error naming the line: rename it), followed by any of these settings:
+`config`: your modes. Each `[name]` starts a mode (lower-case letters, digits, `-` and `_`; `status`, `list`, `help`, `check`, `restore` and `setup` are commands, so a mode named `setup` fails to load with an error naming the line: rename it), followed by any of these settings:
 
 | Setting | Values | What it does |
 | --- | --- | --- |
@@ -126,10 +126,20 @@ Write those values into the mode's `brightness` and `rgb`.
 ## Use
 
 - Press a mode's hotkey (ctrl+alt+cmd plus its `key`, or the combination you gave it), or run `g9-mode <mode>`. Each shows a one-line result. If a monitor write fails, the mode still applies HDR, refresh rate and profile, and says what to set by hand in the OSD.
+- The menu bar shows the mode that is on (see [The menu bar item](#the-menu-bar-item)).
+- `g9-mode check` compares the display with the mode that is on and prints a line for each setting that differs. `g9-mode restore` sets them again.
 - `g9-mode list` prints the modes, their keys, what each sets and its `apps`.
 - `g9-mode setup` checks a new install: BetterDisplay's CLI, the display file, BetterDisplay's Combined brightness and software adjustments (it turns them off, restarting BetterDisplay only when it must), a starter config if you have none, DDC and the hotkey wiring. Each step prints `ok:`, `fixed:`, `todo:` or `failed:`, then a list of what is left to do by hand. It exits 1 only if a step failed.
 - `g9-mode status` prints HDR, refresh rate, colour profile, and (when DDC works) brightness, contrast, RGB gains and black levels. It doesn't read the config, so it works even when the config has a mistake.
 - After editing the config, reload the Hammerspoon config so the hotkeys and the `apps` rules follow.
+
+### The menu bar item
+
+It shows the mode that is on, and adds ⚠ when the display no longer matches that mode, for example after someone changed the brightness in a calibrated one. Its menu lists what differs, puts the mode back, switches to another one, and says whether automatic switching is on or paused by your pick.
+
+It compares the display a few seconds after each switch, after the Mac wakes or a screen is connected, and when you open the menu. It doesn't watch all the time, so a change can go unnoticed until then. What a look finds after you open the menu shows in the title, and in the menu the next time you open it.
+
+Three things are left out: Local Dimming, which the monitor doesn't report; the volume; and the brightness of the `everything else` mode, which is yours to change. Putting that mode back leaves its brightness alone too.
 
 ## Tests
 

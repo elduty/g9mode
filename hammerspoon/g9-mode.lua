@@ -5,6 +5,8 @@
 -- changes, or enters or leaves full screen, it runs `g9-mode --auto`. A mode
 -- picked by hand stays until the `everything else` mode is picked by hand, the
 -- Mac wakes, or this module loads.
+-- A menu bar item shows the mode that is on, warns when the display no longer
+-- matches it (`g9-mode check`), and lists the modes to pick from.
 -- Edited the config? Reload the Hammerspoon config to pick it up.
 local M = {}
 
@@ -27,9 +29,21 @@ M.switch_timeout = 60
 -- How often a check is put off for a switch started in a terminal. After that
 -- the script decides; it can tell a lock that was left behind.
 M.lock_waits = 5
+-- Seconds before the display is compared with the mode: after a switch, and
+-- after waking or connecting, when the monitor needs longer. And how long that
+-- may take.
+M.look_delay = 3
+M.wake_delay = 10
+M.look_timeout = 90
 
 -- Automatic switching, set by M.start; nil when no mode has rules.
 local auto
+-- The menu bar item, set by M.show_menu: {item=, change=, found=, note=, away=}.
+-- found: the lines of `g9-mode check`; note: why it couldn't tell; away: no mode
+-- to show, as the G9 isn't connected.
+local menu
+
+local function read_state() return M.parse_state(M.read(M.state_file)) end
 
 -- parse_rules(field): the fourth `list` field to an array of {app=, full=} with
 -- the names in lower case, and whether it is the fallback. The script has
@@ -191,6 +205,8 @@ local function failed(msg)
   hs.alert.show("g9-mode: automatic switch failed: " .. msg, 8)
 end
 
+local switched
+
 -- switch(mode, change): run `g9-mode --auto`. It exits 3 when it changed
 -- nothing on purpose.
 local function switch(mode, change)
@@ -198,6 +214,7 @@ local function switch(mode, change)
   auto.connected = false
   task = hs.task.new(M.script, function(code, out, err)
     if not ended() then return end
+    switched()
     if code == 0 then
       auto.failing = false
     elseif code ~= 3 then
@@ -245,7 +262,7 @@ function check()
   local now = context(app)
   if now == auto.context and not auto.forced then return end
   auto.context, auto.forced = now, false
-  local state = M.parse_state(M.read(M.state_file))
+  local state = read_state()
   if paused(state) then return end
   local mode = M.pick(auto.modes, app)
   if mode and mode ~= state.mode then switch(mode, state.change) end
@@ -253,7 +270,7 @@ end
 
 -- resume(): end a pause: whatever was picked by hand up to now no longer counts.
 local function resume()
-  auto.ignored = M.parse_state(M.read(M.state_file)).change
+  auto.ignored = read_state().change
   schedule(true)
 end
 
@@ -332,9 +349,78 @@ local function picked()
   return started()
 end
 
--- run(mode): apply a mode and show its result.
+-- update_title(): show the mode from the state file. What was found for another
+-- switch is dropped. Returns whether there was one.
+local function update_title()
+  local state = read_state()
+  local new = state.change ~= menu.change
+  if new then menu.change, menu.found, menu.note, menu.away = state.change, nil, nil, false end
+  menu.item:setTitle((not menu.away and state.mode or "G9") .. (menu.found and " ⚠" or ""))
+  return new
+end
+
+local look
+
+-- look_in(sec): compare the display with the mode after that many seconds.
+local function look_in(sec)
+  if menu.timer then menu.timer:stop() end
+  menu.timer = hs.timer.doAfter(sec, function()
+    menu.timer = nil
+    look()
+  end)
+end
+
+-- look(): run `g9-mode check` and show what it found. Not during a switch: the
+-- end of that one looks again.
+function look()
+  if menu.looking or (auto and auto.running > 0) then return end
+  menu.looking = true
+  local over, timer, task = false, nil, nil
+  local change = read_state().change
+  local function done(code, out, err)
+    if over then return end
+    over, menu.looking = true, false
+    if timer then timer:stop() end
+    if read_state().change ~= change then
+      update_title()
+      look_in(M.look_delay)
+      return
+    end
+    out, err = (out or ""):gsub("%s+$", ""), (err or ""):gsub("%s+$", "")
+    -- Exit 3 without a reason: a switch was running.
+    if code == 3 and out == "" then return end
+    menu.found, menu.note, menu.away = nil, nil, code == 3
+    if code == 4 then
+      menu.found = out
+    elseif code == 3 then
+      menu.note = out
+    elseif code ~= 0 then
+      menu.note = "Couldn't check: " .. (err ~= "" and err:gsub("^g9%-mode: ", "") or ("exit " .. code))
+    end
+    update_title()
+  end
+  task = hs.task.new(M.script, done, { "check" })
+  if not task or not task:start() then
+    done(1, "", "could not start " .. M.script)
+    return
+  end
+  timer = hs.timer.doAfter(M.look_timeout, function()
+    task:terminate()
+    done(1, "", "no answer after " .. M.look_timeout .. " s")
+  end)
+end
+
+-- switched(): a switch ended.
+function switched()
+  if not menu then return end
+  update_title()
+  look_in(M.look_delay)
+end
+
+-- run(mode): apply a mode and show its result. `restore` sets the one that is on
+-- again, which is not a pick.
 function M.run(mode)
-  local ended = auto and picked()
+  local ended = auto and (mode == "restore" and started() or picked())
   local task = hs.task.new(M.script, function(code, out, err)
     -- Strip both streams first, then use whichever has text.
     local o = (out or ""):gsub("%s+$", "")
@@ -343,11 +429,67 @@ function M.run(mode)
     hs.alert.show(msg, code == 0 and 3 or 8)
     if auto and code == 0 then auto.failing = false end
     if ended then ended() end
+    switched()
   end, { mode })
   if not task or not task:start() then
     if ended then ended() end
     hs.alert.show("g9-mode: could not start " .. M.script, 8)
   end
+end
+
+local SYMBOLS = { ctrl = "⌃", alt = "⌥", shift = "⇧", cmd = "⌘" }
+
+-- menu_items(modes): what the menu shows when it opens. It can't change while it
+-- is open, so the look started here shows in the title, and the next time.
+local function menu_items(modes)
+  local state = read_state()
+  update_title()
+  look()
+  local items = {}
+  local function add(title, fn, checked)
+    table.insert(items, { title = title, fn = fn, disabled = fn == nil, checked = checked or false })
+  end
+  local function line() table.insert(items, { title = "-" }) end
+  for text in (menu.found or menu.note or ""):gmatch("[^\n]+") do add(text) end
+  if menu.found then add("Put " .. state.mode .. " back", function() M.run("restore") end) end
+  if #items > 0 then line() end
+  for _, mode in ipairs(modes) do
+    local keys = ""
+    for _, m in ipairs(mode.mods) do keys = keys .. SYMBOLS[m] end
+    if mode.key ~= "" then keys = "   " .. keys .. mode.key end
+    add(mode.name .. keys, function() M.run(mode.name) end, mode.name == state.mode)
+  end
+  if auto then
+    line()
+    if paused(state) then
+      add("Automatic switching: paused by your pick")
+      add("Resume automatic switching", resume)
+    else
+      add("Automatic switching: on")
+    end
+  end
+  return items
+end
+
+-- show_menu(modes): add the menu bar item, and keep it up to date.
+function M.show_menu(modes)
+  local item = hs.menubar.new()
+  if not item then return end
+  menu = { item = item, looking = false, away = false }
+  item:setMenu(function() return menu_items(modes) end)
+  -- Kept, as Lua would otherwise collect them and they would stop. The state
+  -- folder also changes with the lock, which is no news.
+  menu.files = hs.pathwatcher.new(M.state_file:match("^(.*)/"), function()
+    if read_state().change ~= menu.change then switched() end
+  end)
+  menu.files:start()
+  menu.wake = hs.caffeinate.watcher.new(function(event)
+    if event == hs.caffeinate.watcher.systemDidWake then look_in(M.wake_delay) end
+  end)
+  menu.wake:start()
+  menu.screens = hs.screen.watcher.new(function() look_in(M.wake_delay) end)
+  menu.screens:start()
+  switched()
 end
 
 -- load(): ask g9-mode for the modes and bind their hotkeys. Every failure
@@ -379,6 +521,7 @@ function M.load()
       end
     end
     M.start(modes)
+    M.show_menu(modes)
   end, { "list" })
   if not task or not task:start() then
     hs.alert.show("g9-mode: could not start " .. M.script .. "; no hotkeys bound", 8)

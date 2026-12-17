@@ -237,6 +237,8 @@ rejects "a duplicate mode name" "duplicate mode" "[photo]" "brightness = 1" "[ph
 rejects "a duplicate hotkey" "duplicate key" "[a]" "key = P" "[b]" "key = p"
 rejects "reserved name status" "status" "[status]" "brightness = 1"
 rejects "reserved name list" "list" "[list]" "brightness = 1"
+rejects "reserved name check" "check" "[check]" "brightness = 1"
+rejects "reserved name restore" "restore" "[restore]" "brightness = 1"
 rejects "reserved name help" "help" "[help]" "brightness = 1"
 rejects "a name starting with -" "-x" "[-x]" "brightness = 1"
 rejects "an upper-case name" "Photo" "[Photo]" "brightness = 1"
@@ -560,6 +562,7 @@ bad_auto "--auto alone" --auto
 bad_auto "--auto without a mode" --auto 0
 bad_auto "--auto with a change that isn't a number" --auto x photo
 bad_auto "--auto with an unknown mode" --auto 0 nosuch
+bad_auto "--auto with a command" --auto 0 restore
 bad_auto "--auto with an extra argument" --auto 0 photo extra
 
 echo "remembered brightness"
@@ -632,6 +635,112 @@ check "the switch to stop holds the lock" lock_there
 kill -TERM "$stopped"; wait "$stopped"; RC=$?
 check "a switch stopped during a hanging call exits by the signal (rc=$RC)" [ "$RC" -eq 143 ]
 check "a switch stopped during a hanging call releases the lock" lock_gone
+
+echo "check"
+# monitor <name=value...>: what BetterDisplay reads; the rest matches [photo].
+monitor() {
+    local hdr=off rate=120Hz profile="file://$PROF/G9%20Photo.icc" bright=0.24 contrast=0.5 red=0.43 green=0.46 blue=0.5 black=0.5
+    local "$@"
+    cat > "$BIN/betterdisplaycli" <<STUB
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$LOG"
+case "\$*" in
+    *-identifiers*) cat "\$G9T_IDENTIFIERS" ;;
+    "get "*-hdr) echo $hdr ;;
+    "get "*-refreshRate) echo $rate ;;
+    "get "*-colorProfileURL) echo "$profile" ;;
+    "get "*-hardwareBrightness) [ "$bright" = fail ] && exit 4; echo $bright ;;
+    "get "*-hardwareContrast) echo $contrast ;;
+    "get "*-redHardwareGain) echo $red ;;
+    "get "*-greenHardwareGain) echo $green ;;
+    "get "*-blueHardwareGain) echo $blue ;;
+    "get "*BlackLevel) echo $black ;;
+esac
+STUB
+}
+# checking <mode>: that mode is on, and everything matches [photo].
+checking() {
+    setup; profile "G9 Photo.icc"
+    config "[photo]" "hdr = off" "refresh = 120" "profile = G9 Photo.icc" "rgb = 43 46 50" "black_level = 50 50 50" \
+        "contrast = 50" "brightness = 24" "volume = 10" "local_dimming = off" "apps = Lightroom" \
+        "[work]" "brightness = 35" "apps = everything else" "[plain]"
+    state "mode = $1" "by = auto" "change = 5"
+    monitor
+}
+checking photo
+run check
+check "nothing changed: exit 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+check "nothing changed: says so ($OUT)" [ "$OUT" == "photo: everything matches." ]
+check "check changes nothing" [ "$(grep -c '^set' "$LOG")" -eq 0 ]
+state_is "check records nothing" "mode = photo" "by = auto" "change = 5"
+
+# differs <name> <monitor value> <expected line>
+differs() {
+    checking photo; monitor "$2"
+    run check
+    if [[ $RC -eq 4 && "$OUT" == "$3" ]]; then ok "$1"; else bad "$1 (rc=$RC: $OUT)"; fi
+}
+differs "HDR" hdr=on "HDR is on, should be off"
+differs "refresh rate" rate=60Hz "Refresh rate is 60Hz, should be 120Hz"
+differs "colour profile" "profile=file:///Library/ColorSync/Profiles/Displays/LS%201.icc" "Colour profile is LS 1.icc, should be G9 Photo.icc"
+differs "RGB" red=0.1 "RGB is 10/46/50, should be 43/46/50"
+differs "black level" black=0.4 "Black level is 40/40/40, should be 50/50/50"
+differs "contrast" contrast=0.6 "Contrast is 60, should be 50"
+differs "brightness" bright=0.4 "Brightness is 40, should be 24"
+checking photo; monitor hdr=on bright=0.4
+run check
+check "every difference gets a line ($OUT)" [ "$OUT" == "$(printf 'HDR is on, should be off\nBrightness is 40, should be 24')" ]
+checking photo; monitor rate=119.88Hz
+run check
+check "a fractional refresh rate matches (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+
+checking work; monitor bright=0.2
+run check
+check "brightness is the user's in the fallback mode (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+checking plain; monitor bright=fail
+run check
+check "a setting the mode leaves out isn't read (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+checking photo; monitor bright=fail
+run check
+check "a failed read is a failure, not a difference (rc=$RC)" [ "$RC" -eq 1 ]
+checking photo; monitor bright=
+run check
+check "an empty reading is a failure too (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
+check "a failed read is named ($OUT)" has "$OUT" "brightness"
+
+checking photo; rm "$XDG_STATE_HOME/g9-mode/state"
+run check
+check "no mode yet: exit 3 and a reason (rc=$RC: $OUT)" [ "$RC$OUT" == "3No mode is on yet." ]
+checking gone
+run check
+check "a mode that left the config: the same (rc=$RC: $OUT)" [ "$RC$OUT" == "3No mode is on yet." ]
+checking photo; printf '{ "name" : "Some Other", "deviceType" : "Display", "tagID" : "9" }\n' > "$G9T_IDENTIFIERS"
+run check
+check "no G9: exit 3 and a reason (rc=$RC: $OUT)" [ "$RC$OUT" == "3The G9 isn't connected." ]
+checking photo; hold_lock "bash /x/bin/g9-mode hdr"; monitor bright=0.4
+run check
+check "during a switch: exit 3, silent (rc=$RC: $OUT)" [ "$RC$OUT" == 3 ]
+check "check leaves the switch's lock" lock_there
+expect_log "check doesn't ask the display during a switch"
+checking photo; monitor bright=0.4
+sed -i "2i case \"\$*\" in *-hardwareBrightness) printf 'mode = work\\\\nby = hand\\\\nchange = 6\\\\n' > '$XDG_STATE_HOME/g9-mode/state';; esac" "$BIN/betterdisplaycli"
+run check
+check "a switch that came in between: exit 3, silent (rc=$RC: $OUT)" [ "$RC$OUT" == 3 ]
+
+echo "restore"
+checking photo; state "mode = photo" "by = hand" "change = 5" "brightness = 22"
+run restore
+check "restore exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+check "restore sets the mode again ($(cat "$LOG"))" has "$(cat "$LOG")" "-hardwareBrightness=24%"
+state_is "restore isn't a new pick" "mode = photo" "by = hand" "change = 5" "brightness = 22"
+check "restore releases the lock" lock_gone
+checking work
+run restore
+check "restore leaves the fallback's brightness alone ($(cat "$LOG"))" lacks "$(cat "$LOG")" "set -name=$D -hardwareBrightness"
+checking photo; rm "$XDG_STATE_HOME/g9-mode/state"
+run restore
+check "restore without a mode fails (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
+check "restore without a mode sends nothing" [ ! -s "$LOG" ]
 
 echo "one switch at a time"
 setup; auto_modes; hold_lock "bash /x/bin/g9-mode hdr"

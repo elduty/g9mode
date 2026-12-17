@@ -4,6 +4,16 @@
 #   g9-mode <mode>   apply a mode from the config
 #   g9-mode list     one line per mode: name<TAB>hotkey<TAB>summary<TAB>apps
 #   g9-mode status   print HDR, refresh rate, colour profile, brightness and RGB
+#   g9-mode check    compare the mode that is on with the display. Exit 0: it
+#                    matches. Exit 4: one line for each setting that differs.
+#                    Exit 3: can't tell, as no mode is on yet, the G9 isn't
+#                    connected, or (silently) a switch is running. Leaves out
+#                    volume, Local Dimming, which can't be read, and the
+#                    brightness of the `everything else` mode, which is yours to
+#                    change
+#   g9-mode restore  set the mode that is on again. Not a new pick: automatic
+#                    switching carries on as before, and the `everything else`
+#                    mode keeps the brightness the monitor has
 #   g9-mode setup    first-run checks: BetterDisplay's CLI, the display file,
 #                    BetterDisplay's brightness settings, the config, DDC and the
 #                    hotkeys; each step prints ok:, fixed:, todo: or failed:, and
@@ -113,7 +123,7 @@ load_modes() {
             [[ "${line: -1}" == "]" ]] || die "$where: expected [name], got '$line'"
             key="${line#[}" key="${key%]}"
             [[ "$key" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "$where: mode name '$key' must be lower-case letters, digits, - and _"
-            case "$key" in status|list|help|setup) die "$where: '$key' is a command, not a mode name" ;; esac
+            case "$key" in status|list|help|setup|check|restore) die "$where: '$key' is a command, not a mode name" ;; esac
             for (( j = 0; j <= i; j++ )); do
                 [[ "${MODE_NAME[j]}" == "$key" ]] && die "$where: duplicate mode '$key'"
             done
@@ -651,7 +661,7 @@ STARTER
 }
 
 usage() {
-    printf 'usage: g9-mode <mode>|list|status|setup\n' >&2
+    printf 'usage: g9-mode <mode>|list|status|check|restore|setup\n' >&2
     if (( ${#MODE_NAME[@]} )); then
         printf 'modes: %s\n' "${MODE_NAME[*]}" >&2
     fi
@@ -737,7 +747,7 @@ drop_lock() { [[ "$(readlink "$LOCK" 2>/dev/null)" == "$$" ]] && rm -f "$LOCK"; 
 auto=""
 if [[ "${1:-}" == --auto ]]; then
     [[ $# -eq 3 && "$2" =~ ^[0-9]{1,15}$ ]] || usage
-    case "$3" in status|list|help|setup) usage ;; esac
+    case "$3" in status|list|help|setup|check|restore) usage ;; esac
     auto="$((10#$2))"
     set -- "$3"
 fi
@@ -747,7 +757,7 @@ idx=""
 [[ "$command" == setup ]] && setup_cmd
 case "$command" in
     status) ;;
-    list|help) load_modes ;;
+    list|help|check|restore) load_modes ;;
     *) load_modes; idx="$(mode_index "$command")" || usage ;;
 esac
 
@@ -880,7 +890,110 @@ switch_mode() {
     exit 0
 }
 
-[[ "$command" == status ]] || switch_mode "$idx"
+# restore_mode: apply the mode that is on again, without recording a switch.
+restore_mode() {
+    local i lock
+    take_lock wait; lock=$?
+    (( lock == 1 )) && die "another switch is still running; if none is, remove $LOCK"
+    read_state
+    i="$(mode_index "$ST_MODE")" || die "no mode is on yet"
+    [[ "$i" == "$FALLBACK" ]] && MODE_BRIGHT[i]=""
+    apply_mode "$i"
+    drop_lock
+    bd_warning
+    exit 0
+}
+
+# switching: succeed if a switch is running.
+switching() { local pid; pid="$(readlink "$LOCK" 2>/dev/null)" && runs_g9 "$pid"; }
+
+# file_name <path or file:// URL>: its last part, percent-decoded.
+file_name() {
+    local n="${1##*/}" hex='\x'
+    [[ "$1" == file://* ]] && n="$(printf '%b' "${n//%/$hex}")"
+    printf '%s' "$n"
+}
+
+# differs <label> <now> <wanted>: print a line unless they are equal.
+differs() { [[ "$2" == "$3" ]] || { printf '%s is %s, should be %s\n' "$1" "$2" "$3"; }; }
+
+# reading <parameter>: like hw, but fail unless it is a number from 0 to 100.
+reading() { local v; v="$(hw "$1")" && level "$v" && printf '%s' "$v"; }
+
+# triple <parameter>: the red, green and blue value of a monitor control, like
+# 43/46/50, or fail. <parameter> is HardwareGain or HardwareBlackLevel.
+triple() {
+    local r g b
+    r="$(reading "red$1")" && g="$(reading "green$1")" && b="$(reading "blue$1")" && printf '%s/%s/%s' "$r" "$g" "$b"
+}
+
+# differences <i>: one line for each setting of mode <i> that the display no
+# longer has. Dies if one can't be read.
+differences() {
+    local i="$1" now want
+    if [[ -n "${MODE_HDR[i]}" ]]; then
+        now="$(bd get -hdr)" || die "could not read HDR"
+        differs "HDR" "$now" "${MODE_HDR[i]}"
+    fi
+    if [[ -n "${MODE_REFRESH[i]}" ]]; then
+        now="$(bd get -refreshRate)" || die "could not read the refresh rate"
+        # It can be a fraction, such as 119.88Hz.
+        now="$(printf '%s' "$now" | awk '{ printf "%d", $0 + 0.5 }')"
+        differs "Refresh rate" "${now}Hz" "${MODE_REFRESH[i]}Hz"
+    fi
+    if [[ -n "${MODE_PROFILE[i]}" ]]; then
+        now="$(bd get -colorProfileURL)" || die "could not read the colour profile"
+        differs "Colour profile" "$(file_name "$now")" "$(file_name "${MODE_PROFILE[i]}")"
+    fi
+    if [[ -n "${MODE_RGB[i]}" ]]; then
+        now="$(triple HardwareGain)" || die "could not read the monitor's RGB gains"
+        want="${MODE_RGB[i]}"
+        differs "RGB" "$now" "${want// //}"
+    fi
+    if [[ -n "${MODE_BLACK[i]}" ]]; then
+        now="$(triple HardwareBlackLevel)" || die "could not read the monitor's black levels"
+        want="${MODE_BLACK[i]}"
+        differs "Black level" "$now" "${want// //}"
+    fi
+    if [[ -n "${MODE_CONTRAST[i]}" ]]; then
+        now="$(reading hardwareContrast)" || die "could not read the monitor's contrast"
+        differs "Contrast" "$now" "${MODE_CONTRAST[i]}"
+    fi
+    if [[ -n "${MODE_BRIGHT[i]}" && "$i" != "$FALLBACK" ]]; then
+        now="$(reading hardwareBrightness)" || die "could not read the monitor's brightness"
+        differs "Brightness" "$now" "${MODE_BRIGHT[i]}"
+    fi
+    return 0
+}
+
+# check_mode: see the header.
+check_mode() {
+    local i ids change found
+    switching && exit 3
+    read_state
+    change="$ST_CHANGE"
+    i="$(mode_index "$ST_MODE")" || { echo "No mode is on yet."; exit 3; }
+    ids="$(cli get -identifiers)" || die "BetterDisplay does not answer (is it running with CLI access on?)"
+    is_listed "$ids" "$display" || { echo "The G9 isn't connected."; exit 3; }
+    found="$(differences "$i")" || exit 1
+    # A switch in the meantime would make this a mix of two modes.
+    switching && exit 3
+    read_state
+    [[ "$ST_CHANGE" == "$change" ]] || exit 3
+    if [[ -n "$found" ]]; then
+        printf '%s\n' "$found"
+        exit 4
+    fi
+    printf '%s: everything matches.\n' "${MODE_NAME[i]}"
+    exit 0
+}
+
+case "$command" in
+    status) ;;
+    check) check_mode ;;
+    restore) restore_mode ;;
+    *) switch_mode "$idx" ;;
+esac
 
 # status. Read into variables first: a failure inside printf's $(...) would be
 # swallowed, and status exists to surface exactly that misconfiguration.

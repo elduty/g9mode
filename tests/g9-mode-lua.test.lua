@@ -10,12 +10,16 @@ local function check(name, cond)
 end
 
 local rec
--- A watcher stub: rec.watch[kind] is its callback once started.
+-- A watcher stub: rec.watch[kind] calls everything started for that kind.
 local function watcher(kind, extra)
   local w = extra or {}
   w.new = function(fn)
     local o = {}
-    function o:start() rec.watch[kind] = fn; return self end
+    function o:start()
+      local before = rec.watch[kind]
+      rec.watch[kind] = before and function(...) before(...); fn(...) end or fn
+      return self
+    end
     function o:stop() rec.watch[kind] = nil; return self end
     return o
   end
@@ -59,6 +63,19 @@ local function fresh(script_exists)
     caffeinate = { watcher = watcher("wake", { systemDidWake = "wake", systemWillSleep = "sleep" }) },
     screen = { watcher = watcher("screen"), allScreens = function() return rec.screens end,
       mainScreen = function() return rec.main or G9 end },
+    pathwatcher = { new = function(path, fn)
+      local o = {}
+      function o:start() rec.watch.state = fn; rec.watched = path; return self end
+      return o
+    end },
+    menubar = { new = function()
+      if rec.no_menu then return nil end
+      rec.menu = {}
+      local o = {}
+      function o:setTitle(t) rec.menu.title = t; return self end
+      function o:setMenu(fn) rec.menu.items = fn; return self end
+      return o
+    end },
     uielement = { watcher = { windowResized = "resized", windowMoved = "moved", focusedWindowChanged = "focused" } },
   }
   -- Load as a module (hs.task present, so it calls M.load(); start fresh tables).
@@ -236,8 +253,8 @@ check("the fallback for anything else", pick("Safari", "com.apple.Safari", true)
 
 print("automatic: start")
 ready(LR, "work", "auto", 4, "photo\tctrl+alt+cmd+P\tx\t\nwork\tctrl+alt+cmd+W\tx\t\n")
-check("no rules: no watchers", next(rec.watch) == nil)
-check("no rules: no timer beyond today's", #rec.timers == 1)
+check("no rules: the front app isn't watched", not (rec.watch.app or rec.watch.space or rec.watch.win))
+check("no rules: no check is due", not armed())
 press("P")
 check("no rules: the hotkey still works", last_args() == "photo")
 
@@ -419,6 +436,121 @@ hung.cb(15, "", "late")
 check("its late answer is ignored", #rec.alerts == 1)
 go(FILM); wait()
 check("and doesn't end the running one", autos() == 2)
+
+-- Menu bar item ------------------------------------------------------------
+
+-- looks(): how many times `g9-mode check` was started; look(): run the ones due.
+local function looks()
+  local n = 0
+  for _, t in ipairs(rec.tasks) do if t.args[1] == "check" then n = n + 1 end end
+  return n
+end
+local function look() wait(3); wait(10) end
+-- found(code, out, err): end the running `g9-mode check`.
+local function found(code, out, err)
+  for i = #rec.tasks, 1, -1 do
+    if rec.tasks[i].args[1] == "check" then return rec.tasks[i].cb(code, out or "", err or "") end
+  end
+end
+-- menu(): the menu as text, one line per item; click(text): press an item.
+local function menu()
+  local lines = {}
+  for _, i in ipairs(rec.menu.items()) do
+    table.insert(lines, (i.checked and "* " or "") .. i.title .. ((i.disabled or i.title == "-") and "" or " >"))
+  end
+  return table.concat(lines, "\n")
+end
+local function click(text)
+  for _, i in ipairs(rec.menu.items()) do if i.title:find(text, 1, true) and not i.disabled then i.fn(); return true end end
+  return false
+end
+local DRIFT = "Brightness is 40, should be 24\nHDR is on, should be off\n"
+-- on(mode, by): the module loaded with that mode on, and its first look done.
+local function on(mode, by)
+  local m = ready(mode == "photo" and LR or WEB, mode, by or "auto", 4); wait(); look(); found(0, mode .. ": everything matches.\n")
+  return m
+end
+
+print("menu bar: title")
+ready(WEB, "work", "auto", 4)
+check("the mode that is on", rec.menu.title == "work")
+ready(WEB)
+check("no mode yet", rec.menu.title == "G9")
+on("photo"); check("no warning when everything matches", rec.menu.title == "photo")
+rec.watch.wake("wake"); look(); found(4, DRIFT)
+check("a warning when something differs", rec.menu.title == "photo ⚠")
+state("hdr", "hand", 5); rec.watch.state()
+check("a switch in a terminal shows at once, without the old warning", rec.menu.title == "hdr")
+check("the state folder is watched", rec.watched:match("/g9%-mode$"))
+rec = nil; fresh(true); rec.no_menu = true; files = {}
+check("no room for a menu bar item: hotkeys still work", pcall(rec.tasks[1].cb, 0, LIST, "") and #rec.binds == 3)
+
+print("menu bar: menu")
+on("photo")
+check("the modes, with the current one marked", menu() ==
+  "* photo   ⌃⌥⌘P >\nhdr   ⌃⌥⌘H >\nwork   ⌃⌥⌘W >\n-\nAutomatic switching: on")
+rec.watch.wake("wake"); look(); found(4, DRIFT)
+check("what differs comes first", menu():find(
+  "Brightness is 40, should be 24\nHDR is on, should be off\nPut photo back >\n-\n* photo", 1, true) == 1)
+check("picking a mode runs it", click("hdr") and last_args() == "hdr")
+on("photo"); rec.watch.wake("wake"); look(); found(4, DRIFT); wait(); go(WEB)
+check("putting it back isn't a new pick", click("Put photo back") and last_args() == "restore")
+last().cb(0, "photo: brightness 24.", "")
+check("its result is shown", alerted("photo: brightness 24."))
+look(); found(0, "photo: everything matches.")
+check("and checked", rec.menu.title == "photo")
+wait()
+check("a check that was due still happens", last_args() == "--auto 4 work")
+
+ready(WEB, "hdr", "auto", 4); wait(); settle(0, "hdr", "hand", 5); rec.watch.state()
+check("paused by a pick", menu():find("Automatic switching: paused by your pick\nResume automatic switching >", 1, true))
+click("Resume"); wait()
+check("resuming follows the app in front", last_args() == "--auto 5 work")
+ready(LR, "work", "auto", 4, "photo\tctrl+alt+cmd+P\tx\t\nwork\t\tx\t\n")
+check("without rules, nothing about automatic switching; a mode without a hotkey is there",
+  menu() == "photo   ⌃⌥⌘P >\n* work >")
+
+print("menu bar: when it looks")
+ready(WEB, "work", "auto", 4); wait(3)
+check("after loading", looks() == 1)
+on("work"); go(LR); wait(); settle(0, "photo", "auto", 5); wait(3)
+check("after an automatic switch", looks() == 2)
+on("work"); press("H"); settle(0, "hdr", "hand", 5); wait(3)
+check("after a hotkey", looks() == 2)
+on("work"); rec.watch.state(); wait(3)
+check("not when only the lock changed", looks() == 1)
+state("hdr", "hand", 5); rec.watch.state(); wait(3)
+check("after a switch in a terminal", looks() == 2)
+on("work"); rec.watch.wake("wake"); wait(3)
+check("waking gives the monitor more time", looks() == 1)
+wait(10); check("and then it looks", looks() == 2)
+on("work"); rec.watch.screen(); wait(10)
+check("after a screen was connected or went away", looks() == 2)
+on("work"); menu(); check("opening the menu looks", looks() == 2)
+menu(); check("one look at a time", looks() == 2)
+on("work"); go(LR); wait(); menu()
+check("not during a switch", looks() == 1)
+
+print("menu bar: results")
+on("photo"); menu(); state("hdr", "hand", 5); found(4, DRIFT); 
+check("a result for the mode before is dropped", not (rec.menu.title or ""):find("⚠"))
+wait(3); check("and looked at again", looks() == 3)
+on("photo"); menu(); found(1, "", "g9-mode: could not read the monitor's brightness\n")
+check("a failed look is no warning", rec.menu.title == "photo")
+check("but the menu says so", menu():find("Couldn't check: could not read the monitor's brightness\n", 1, true) == 1)
+on("photo"); menu(); found(3, "The G9 isn't connected.\n")
+check("no G9: no mode in the title", rec.menu.title == "G9")
+check("no G9: the menu says so", menu():find("The G9 isn't connected.\n-\n", 1, true) == 1)
+menu(); found(0, "photo: everything matches.")
+check("and the mode comes back with it", rec.menu.title == "photo")
+on("photo"); menu(); found(4, DRIFT); menu(); found(3, "")
+check("a look during a switch changes nothing", rec.menu.title == "photo ⚠")
+on("photo"); menu(); local slow = last(); wait(90)
+check("a look that hangs is given up", slow.terminated)
+slow.cb(4, DRIFT, "")
+check("its late answer is ignored", rec.menu.title == "photo")
+menu(); check("and the next one can start", looks() == 3)
+check("looks never show an alert", #rec.alerts == 0)
 
 print(string.format("\n%d passed, %d failed", pass, fail))
 os.exit(fail == 0 and 0 or 1)
