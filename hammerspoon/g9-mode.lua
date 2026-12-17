@@ -5,6 +5,8 @@
 -- changes, or enters or leaves full screen, it runs `g9-mode --auto`. A mode
 -- picked by hand stays until the `everything else` mode is picked by hand, the
 -- Mac wakes, or this module loads.
+-- For an `(HDR film)` rule it reads Plex's own log on this Mac, only while Plex
+-- is full screen in front.
 -- A menu bar item shows the mode that is on, warns when the display no longer
 -- matches it (`g9-mode check`), and lists the modes to pick from.
 -- Edited the config? Reload the Hammerspoon config to pick it up.
@@ -20,12 +22,15 @@ M.script = HOME .. "/.local/bin/g9-mode"
 M.state_file = xdg("XDG_STATE_HOME", "/.local/state") .. "/g9-mode/state"
 M.lock_file = xdg("XDG_STATE_HOME", "/.local/state") .. "/g9-mode/lock"
 M.display_file = xdg("XDG_CONFIG_HOME", "/.config") .. "/g9-mode/display"
+M.plex_log = HOME .. "/Library/Logs/Plex/Plex.log"
 local MODIFIERS = { ctrl = true, alt = true, shift = true, cmd = true }
 M.timeout = 5
 -- Seconds the front app must stay the same before a switch, and seconds a
 -- switch may take (the script itself waits up to 30 for another one).
 M.delay = 2
 M.switch_timeout = 60
+-- How often Plex's log is read while Plex is full screen in front.
+M.film_every = 2
 -- How often a check is put off for a switch started in a terminal. After that
 -- the script decides; it can tell a lock that was left behind.
 M.lock_waits = 5
@@ -45,16 +50,17 @@ local menu
 
 local function read_state() return M.parse_state(M.read(M.state_file)) end
 
--- parse_rules(field): the fourth `list` field to an array of {app=, full=} with
--- the names in lower case, and whether it is the fallback. The script has
--- trimmed the names, joined them with ", " and normalised "(full screen)".
+-- parse_rules(field): the fourth `list` field to an array of {app=, full=, hdr=}
+-- with the names in lower case, and whether it is the fallback. The script has
+-- trimmed the names, joined them with ", " and normalised "(full screen)" and
+-- "(HDR film)".
 local function parse_rules(field)
   if field == "everything else" then return {}, true end
   local rules = {}
   for item in field:gmatch("[^,]+") do
     item = item:gsub("^ ", "")
-    local app = item:match("^(.*) %(full screen%)$")
-    table.insert(rules, { app = (app or item):lower(), full = app ~= nil })
+    local full, film = item:match("^(.*) %(full screen%)$"), item:match("^(.*) %(HDR film%)$")
+    table.insert(rules, { app = (full or film or item):lower(), full = full ~= nil, hdr = film ~= nil })
   end
   return rules, false
 end
@@ -112,17 +118,25 @@ function M.read(path)
   return text
 end
 
--- pick(modes, app): the name of the mode for an app {name=, bundle=, full=}, or
--- nil. Full-screen rules go first; then the order of the config.
-function M.pick(modes, app)
+-- find_rule(modes, app, full, hdr): the name of the first mode with such a rule
+-- for the app, or nil.
+local function find_rule(modes, app, full, hdr)
   local name, bundle = app.name:lower(), app.bundle:lower()
-  for _, full in ipairs(app.full and { true, false } or { false }) do
-    for _, mode in ipairs(modes) do
-      for _, rule in ipairs(mode.rules) do
-        if rule.full == full and (rule.app == name or rule.app == bundle) then return mode.name end
-      end
+  for _, mode in ipairs(modes) do
+    for _, rule in ipairs(mode.rules) do
+      if rule.full == full and rule.hdr == hdr and (rule.app == name or rule.app == bundle) then return mode.name end
     end
   end
+end
+
+-- pick(modes, app): the name of the mode for an app {name=, bundle=, full=,
+-- hdr=}, or nil. HDR film rules go first, then full-screen rules; then the order
+-- of the config.
+function M.pick(modes, app)
+  local found = app.full and app.hdr and find_rule(modes, app, false, true)
+    or app.full and find_rule(modes, app, true, false)
+    or find_rule(modes, app, false, false)
+  if found then return found end
   for _, mode in ipairs(modes) do
     if mode.fallback then return mode.name end
   end
@@ -138,12 +152,57 @@ local function fills(win, screen)
   return true
 end
 
+-- film_line(line): what a line of Plex's log says about the film: true for one in
+-- HDR, false for one in SDR or the end of one, nil for nothing. The player gives
+-- the colours as primaries/matrix/transfer curve, when the film loads and when
+-- its video output starts:
+--   [MPVEngine/mpv] vf: [in] 3840x2160 videotoolbox[p010] bt.2020/bt.2020/pq/...
+local function film_line(line)
+  if not line:find("[MPVEngine", 1, true) then return nil end
+  local text = line:match("%[MPVEngine/mpv%] vf: %[in%] (.*)") or line:match("%[MPVEngine/mpv%] vo/libmpv: reconfig to (.*)")
+  local curve = text and text:match(" [%w.-]+/[%w.-]+/([%w.-]+)/")
+  if curve then return curve == "pq" or curve == "hlg" end
+  if line:lower():find("%[mpvengine%].*%f[%w]stopped%f[%W]") then return false end
+  return nil
+end
+
+-- read_film(pid): whether Plex plays an HDR film, from what its log has gained
+-- since the last time. Without a log, or when it says nothing, it doesn't.
+local function read_film(pid)
+  local film = auto.film
+  -- A Plex that was started again plays nothing yet.
+  if film.pid ~= pid then
+    if film.pid then film.hdr = false end
+    film.pid = pid
+  end
+  local f = io.open(M.plex_log, "rb")
+  if not f then
+    film.hdr, film.pos = false, 0
+    return false
+  end
+  -- Another file, or a smaller one, is a new log; the film goes on.
+  local file = (hs.fs.attributes(M.plex_log) or {}).ino
+  if file ~= film.file or f:seek("end") < film.pos then film.pos = 0 end
+  film.file = file
+  f:seek("set", film.pos)
+  -- A last line that isn't complete is left for the next time.
+  local text = (f:read("a") or ""):match("^.*\n") or ""
+  f:close()
+  film.pos = film.pos + #text
+  for line in text:gmatch("[^\n]+") do
+    local hdr = film_line(line)
+    if hdr ~= nil then film.hdr = hdr end
+  end
+  return film.hdr
+end
+
 -- What is in front while the screen is locked. Not something to switch for.
 local LOCK_SCREEN = { ["com.apple.loginwindow"] = true, ["com.apple.ScreenSaver.Engine"] = true }
 
--- front(): the app in front as {name=, bundle=, full=}, or nil if there is none,
--- the screen is locked, or it is on another screen than the G9. If no screen has
--- the G9's name, every screen counts.
+-- front(): the app in front as {name=, bundle=, full=, hdr=, pid=}, or nil if
+-- there is none, the screen is locked, or it is on another screen than the G9. If
+-- no screen has the G9's name, every screen counts. pid is only there for an app
+-- in full screen with an HDR film rule; hdr says whether it plays one.
 local function front()
   local app = hs.application.frontmostApplication()
   if not app or LOCK_SCREEN[app:bundleID() or ""] then return nil end
@@ -153,12 +212,17 @@ local function front()
   -- Some names, such as WhatsApp's, start with an invisible U+200E.
   local name = (app:name() or ""):gsub("\u{200E}", "")
   local full = win ~= nil and (win:isFullScreen() or (screen ~= nil and fills(win, screen)))
-  return { name = name, bundle = app:bundleID() or "", full = full }
+  local found = { name = name, bundle = app:bundleID() or "", full = full, hdr = false }
+  if full and find_rule(auto.modes, found, false, true) then
+    found.pid = app:pid()
+    found.hdr = read_film(found.pid)
+  end
+  return found
 end
 
 -- context(app): what has to change for another check to matter.
 local function context(app)
-  return (app.bundle ~= "" and app.bundle or app.name) .. (app.full and " full" or "")
+  return (app.bundle ~= "" and app.bundle or app.name) .. (app.full and " full" or "") .. (app.hdr and " hdr" or "")
 end
 
 local check
@@ -171,6 +235,16 @@ local function schedule(forced)
   auto.timer = hs.timer.doAfter(M.delay, function()
     auto.timer = nil
     check()
+  end)
+end
+
+-- watch_film(pid): read Plex's log from now on, and check when the film changes
+-- to or from HDR; nil stops that.
+local function watch_film(pid)
+  if auto.reader then auto.reader:stop() end
+  auto.reader = pid and hs.timer.doEvery(M.film_every, function()
+    local was = auto.film.hdr
+    if read_film(pid) ~= was then schedule(false) end
   end)
 end
 
@@ -258,6 +332,7 @@ function check()
   end
   auto.waits = 0
   local app = front()
+  watch_film(app and app.pid)
   if not app then return end
   local now = context(app)
   if now == auto.context and not auto.forced then return end
@@ -295,6 +370,7 @@ function M.start(modes)
   for _, mode in ipairs(modes) do any = any or #mode.rules > 0 end
   if not any then return end
   auto = { modes = modes, running = 0, pending = false, forced = false, failing = false, waits = 0 }
+  auto.film = { hdr = false, pos = 0 }
   auto.display = (M.read(M.display_file) or ""):match("^[^\r\n]*")
   function auto.g9_there()
     for _, screen in ipairs(hs.screen.allScreens()) do

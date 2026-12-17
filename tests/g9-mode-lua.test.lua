@@ -36,7 +36,7 @@ local G9, MAC = screen("G9"), screen("Built-in Display")
 local function fresh(script_exists)
   rec = { binds = {}, alerts = {}, tasks = {}, timers = {}, watch = {}, screens = { G9, MAC } }
   hs = {
-    fs = { attributes = function(path) if script_exists then return { mode = "file" } end return nil end,
+    fs = { attributes = function(path) if script_exists then return { mode = "file", ino = rec.ino or 1 } end return nil end,
       symlinkAttributes = function(path) if rec.lock and path:match("/g9%-mode/lock$") then return { mode = "link" } end return nil end },
     task = {
       new = function(path, cb, args)
@@ -52,6 +52,12 @@ local function fresh(script_exists)
         local tm = { sec = sec, fn = fn, stopped = false }
         function tm:stop() self.stopped = true end
         table.insert(rec.timers, tm)
+        return tm
+      end,
+      doEvery = function(sec, fn)
+        local tm = { sec = sec, fn = fn }
+        function tm:stop() if rec.every == self then rec.every = nil end end
+        rec.every = tm
         return tm
       end,
     },
@@ -166,6 +172,7 @@ local function app(name, opts)
   }
   return {
     name = function() return name end,
+    pid = function() return opts.pid or 1 end,
     bundleID = function() return opts.bundle or ("id." .. name) end,
     focusedWindow = function() if opts.nowin then return nil end return win end,
     newWatcher = function(_, fn)
@@ -298,6 +305,126 @@ at_work(); go(app("Plex", { fills = true })); wait()
 check("a window that fills the screen counts as full screen", autos() == 1)
 local events = table.concat(rec.win_events or {}, " ")
 check("the front app's windows are watched", events:find("resized") and events:find("moved") and events:find("focused"))
+
+print("automatic: HDR films")
+local FILMS = "photo\tctrl+alt+cmd+P\tx\tPlex (full screen)\n"
+  .. "hdr\tctrl+alt+cmd+H\tx\tplex (HDR film)\n"
+  .. "work\tctrl+alt+cmd+W\tx\teverything else\n"
+local LOG = os.tmpname()
+-- The lines as Plex 2026-12 writes them.
+local function line(tag, text) return "Dec 17, 2026 21:48:47.561 [0x17036b000] DEBUG - [" .. tag .. "] " .. text .. "\n" end
+local function colours(trc)
+  local p = trc == "bt.1886" and "bt.709" or "bt.2020"
+  return "3840x2160 videotoolbox[p010] " .. p .. "/" .. p .. "/" .. trc .. "/limited/display CL=mpeg2/4/h264 crop=3840x2160+0+0"
+end
+local function film(trc) return line("MPVEngine/mpv", "vf: [in] " .. colours(trc)) end
+local STOP = line("MPVEngine", "Playback stopped")
+local function put(how, ...)
+  local f = assert(io.open(LOG, how))
+  f:write(...)
+  f:close()
+end
+local function log(...) put("w", ...) end
+local function more(...) put("a", ...) end
+-- look(): the timer that reads the log; does nothing if it isn't running.
+local function look() if rec.every then rec.every.fn() end end
+-- films(front, mode, by, change): FILMS loaded, its first check done.
+local function films(first, mode, by, change)
+  local m = fresh(true)
+  files = { display = "G9\n" }
+  state(mode or "work", by or "auto", change or 4)
+  m.read = function(path) return files[path:match("[^/]+$")] end
+  m.plex_log = LOG
+  rec.front = first
+  rec.tasks[1].cb(0, FILMS, "")
+  wait()
+  return m
+end
+
+M = fresh(true)
+check("the log is Plex's own", M.plex_log:sub(-#"/Library/Logs/Plex/Plex.log") == "/Library/Logs/Plex/Plex.log")
+modes = M.parse(FILMS)
+check("an HDR film rule is parsed", modes[2].rules[1].app == "plex" and modes[2].rules[1].hdr == true)
+check("a full-screen rule is not one", modes[1].rules[1].hdr == false)
+local function pick_film(full, hdr) return M.pick(modes, { name = "Plex", bundle = "", full = full, hdr = hdr }) end
+check("an HDR film beats the full-screen rule of an earlier mode", pick_film(true, true) == "hdr")
+check("full screen without one", pick_film(true, false) == "photo")
+check("a window", pick_film(false, false) == "work")
+
+log(film("pq")); films(FILM)
+check("a film in HDR switches to hdr", last_args() == "--auto 4 hdr")
+log(film("hlg")); films(FILM)
+check("HLG is HDR too", last_args() == "--auto 4 hdr")
+log(film("bt.1886")); films(FILM)
+check("a film in SDR switches to photo", last_args() == "--auto 4 photo")
+log(line("MPVEngine/mpv", "vo/libmpv: reconfig to " .. colours("pq"))); films(FILM)
+check("the line of the video output counts too", last_args() == "--auto 4 hdr")
+log(line("Other", "vf: [in] " .. colours("pq")), "title=HDR pq bt.2020/bt.2020/pq/\n"); films(FILM)
+check("other lines don't count", last_args() == "--auto 4 photo")
+log(film("pq"), film("bt.1886")); films(FILM)
+check("the last film counts", last_args() == "--auto 4 photo")
+log(film("pq"), STOP); films(FILM)
+check("a film that was stopped doesn't", last_args() == "--auto 4 photo")
+log(film("pq"), line("MPVEngine", "Paused"), line("MPVEngine/mpv", "eof")); films(FILM)
+check("pausing keeps it, and so does an end of the buffer", last_args() == "--auto 4 hdr")
+os.remove(LOG); films(FILM)
+check("no log: photo", last_args() == "--auto 4 photo" and #rec.alerts == 0)
+log(film("pq")); films(FILM, "hdr"); os.remove(LOG); look(); wait()
+check("a log that goes away: photo", last_args() == "--auto 4 photo")
+log(film("pq")); films(PLEX)
+check("a window stays in work, and the log isn't read", autos() == 0 and not rec.every)
+
+log("x\n"); films(FILM); settle(0, "photo", "auto", 5)
+check("the log is read every 2 s", rec.every and rec.every.sec == 2)
+look()
+check("nothing new: no check is due", not armed())
+more(film("pq")); look(); wait()
+check("a film that starts in full screen", last_args() == "--auto 5 hdr")
+settle(0, "hdr", "auto", 6); n = autos()
+more(line("MPVEngine/mpv", "cache 1"), film("pq")); look()
+check("the same again: no check is due", not armed())
+more(STOP); look(); wait()
+check("the film ends: photo", autos() == n + 1 and last_args() == "--auto 6 photo")
+
+log(film("pq")); films(FILM, "hdr"); n = autos()
+more(STOP); look(); more(film("pq")); look(); wait()
+check("the next film in HDR at once: no switch", autos() == n)
+local half = film("bt.1886")
+more(half:sub(1, 90)); look()
+check("half a line waits for the rest", not armed())
+more(half:sub(91)); look(); wait()
+check("and then counts", last_args() == "--auto 4 photo")
+
+log(("x"):rep(500) .. "\n", film("pq")); films(FILM, "hdr"); n = autos()
+log("new\n"); look(); wait()
+check("a log that starts over keeps the film", autos() == n)
+more(film("bt.1886")); look(); wait()
+check("and is read from its start", last_args() == "--auto 4 photo")
+
+log(("x"):rep(400) .. "\n"); films(FILM, "photo"); rec.ino = 2
+log(film("pq"), ("x"):rep(500) .. "\n"); look(); wait()
+check("a new log that is already longer is read from its start too", last_args() == "--auto 4 hdr")
+
+log(film("pq")); films(FILM, "hdr"); go(WEB); wait()
+check("another app: work, and the log isn't read any more", last_args() == "--auto 4 work" and not rec.every)
+settle(0, "work", "auto", 5); more(STOP, film("bt.1886")); go(FILM); wait()
+check("what was logged meanwhile counts", last_args() == "--auto 5 photo")
+log(film("pq")); films(FILM, "hdr"); rec.front = app("x", { bundle = "com.apple.loginwindow" }); look(); wait()
+check("the lock screen is no reason to switch", autos() == 0)
+rec.front = app("x", { bundle = "com.apple.loginwindow" }); rec.watch.space(); wait()
+check("and the log isn't read behind it", not rec.every)
+
+log(film("pq")); films(FILM, "hdr"); press("P"); settle(0, "photo", "hand", 5); n = autos()
+more(STOP); look(); wait(); more(film("pq")); look(); wait()
+check("a mode picked by hand stays, whatever film starts", autos() == n)
+
+log(film("pq")); films(FILM, "hdr"); n = autos()
+rec.front = app("Plex", { full = true, pid = 2 }); rec.watch.app("Plex", "activated", rec.front); wait()
+check("a Plex that was started again plays nothing yet", autos() == n + 1 and last_args() == "--auto 4 photo")
+
+log(film("pq")); ready(FILM, "work", "auto", 4); wait()
+check("without an HDR film rule the log isn't read", last_args() == "--auto 4 photo" and not rec.every)
+os.remove(LOG)
 
 print("automatic: picked by hand")
 ready(WEB, "hdr", "auto", 4); wait(); settle(0, "hdr", "hand", 5)

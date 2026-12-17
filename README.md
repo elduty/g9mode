@@ -86,6 +86,7 @@ local_dimming = off
 
 [hdr]
 key = H
+apps = Plex (HDR film)
 hdr = on
 refresh = 120
 profile = /System/Library/ColorSync/Profiles/ITU-2020.icc
@@ -98,10 +99,12 @@ macOS can keep the last SDR profile assigned when HDR turns on, and a profile ca
 
 ### Automatic switching
 
-With `apps`, the mode follows the app in front. In the example above, Lightroom switches to `photo`, Plex does so only in full screen, and any other app switches back to `work`. A switch happens 2 seconds after the front app changes, or enters or leaves full screen, so passing through an app does nothing. Without `apps` in any mode, only you switch modes.
+With `apps`, the mode follows the app in front. In the example above, Lightroom switches to `photo`, Plex does so only in full screen, or to `hdr` if it plays an HDR film there, and any other app switches back to `work`. A switch happens 2 seconds after the front app changes, or enters or leaves full screen, so passing through an app does nothing. Without `apps` in any mode, only you switch modes.
 
 - Write app names as the menu bar shows them, or use bundle IDs (`osascript -e 'id of app "Plex"'` prints one). Upper and lower case don't matter.
 - `(full screen)` after a name limits the rule to when the app fills the screen. It needs Hammerspoon's Accessibility permission.
+- `Plex (HDR film)` is for while the Plex app plays an HDR film in full screen. It goes before a `(full screen)` rule, so together they give HDR and SDR films their own mode. It works only for Plex for Mac (`Plex` or `tv.plex.desktop`). Pausing keeps the mode; when the film ends, the `(full screen)` rule counts again. The screen goes black for a moment while macOS turns HDR on or off.
+- To know what plays, the Hammerspoon module reads Plex's log on your Mac (`~/Library/Logs/Plex/Plex.log`) every 2 seconds, only while Plex is full screen in front. It needs no Plex account or key, and stores or sends nothing. Plex can change its log in any update; HDR films would then count as SDR ones.
 - `apps = everything else` marks the mode for all other apps. One mode must have it as soon as any mode has `apps`.
 - **A mode you pick yourself stays.** Automatic switching carries on when you pick the `everything else` mode, when the Mac wakes from sleep, or when Hammerspoon loads its config.
 - **Your brightness comes back.** If you changed the monitor's brightness in the `everything else` mode, an automatic return to it restores that. Picking the mode yourself uses the config's value.

@@ -34,8 +34,9 @@
 #                                   combination like shift+cmd+W
 #              apps = A, B (full screen)   the apps that switch to this mode:
 #                                   names as the menu bar shows them, or bundle
-#                                   IDs; "everything else" marks the mode for
-#                                   all other apps
+#                                   IDs; Plex (HDR film): while Plex plays one
+#                                   in full screen; "everything else" marks the
+#                                   mode for all other apps
 #              hdr = on|off         macOS HDR
 #              refresh = 120        refresh rate in Hz (24-240)
 #              profile = X.icc      ICC profile: a name in ~/Library/ColorSync/
@@ -239,11 +240,20 @@ app_rules() {
             word="${item##*\(}" word="${word%)}" item="${item%\(*}"
             item="${item%"${item##*[![:space:]]}"}"
             read -r -a words <<< "$(lower "$word")"
-            if [[ "${words[*]-}" != "full screen" ]]; then
-                printf "unknown word in brackets: (%s); use (full screen), or the app's bundle ID if the brackets are part of its name" "$word"
-                return 1
-            fi
-            word=" (full screen)"
+            case "${words[*]-}" in
+                "full screen") word=" (full screen)" ;;
+                "hdr film")
+                    case "$(lower "$item")" in
+                        ""|plex|tv.plex.desktop) ;;
+                        *) printf "(HDR film) only works for Plex (tv.plex.desktop), not '%s'" "$item"; return 1 ;;
+                    esac
+                    word=" (HDR film)"
+                    ;;
+                *)
+                    printf "unknown word in brackets: (%s); use (full screen), (HDR film), or the app's bundle ID if the brackets are part of its name" "$word"
+                    return 1
+                    ;;
+            esac
         fi
         [[ -n "$item" ]] || { printf 'empty app name in apps'; return 1; }
         read -r -a words <<< "$(lower "$item")"
