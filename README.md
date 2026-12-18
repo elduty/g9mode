@@ -1,6 +1,6 @@
 # g9mode
 
-**Hotkeys that switch a Samsung Odyssey Neo G9 49" (G95NA) between display modes you define on a Mac: HDR, refresh rate, ICC profile, monitor RGB, brightness and Local Dimming, one key each. The mode can also follow the app in front. Includes a small firmware patch that makes Local Dimming controllable over DDC/CI.**
+**Hotkeys that switch a Samsung Odyssey Neo G9 49" (G95NA) between display modes you define on a Mac: HDR, refresh rate, ICC profile, monitor RGB, brightness and Local Dimming, one key each. The mode can also follow the app in front. Includes a small firmware patch that makes Local Dimming controllable and readable over DDC/CI.**
 
 A mode is a section in a config file, with only the settings you want it to change. For example, a calibrated photo mode, a brighter work mode and an HDR mode for games and films:
 

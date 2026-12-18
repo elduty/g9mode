@@ -1,6 +1,6 @@
 # Local Dimming over DDC/CI: firmware patch
 
-A builder for a patched firmware image for the **49" Samsung Odyssey Neo G9 (G95NA, `LS49AG95xN`) on firmware `M-A9549GGPA-1015.0` only**. The patched monitor accepts Local Dimming over DDC/CI:
+A builder for a patched firmware image for the **49" Samsung Odyssey Neo G9 (G95NA, `LS49AG95xN`) on firmware `M-A9549GGPA-1015.0` only**. The patched monitor sets and reports Local Dimming over DDC/CI:
 
 | VCP 0xE7 value | Local Dimming |
 | --- | --- |
@@ -9,7 +9,7 @@ A builder for a patched firmware image for the **49" Samsung Odyssey Neo G9 (G95
 | 2 | Low |
 | 3 | High |
 
-The write makes the same firmware call as the OSD menu, so the monitor behaves as if you had picked the setting there. It is write-only: there is no readback, so check the OSD if in doubt. Other values are ignored, like any VCP code the monitor does not support.
+The write makes the same firmware call as the OSD menu, so the monitor behaves as if you had picked the setting there. Other values are ignored, like any VCP code the monitor does not support. A read of 0xE7 returns the current setting, 0 to 3, whether it was set over DDC or in the OSD, with a maximum of 3.
 
 The image also carries the DisplayPort DDC/CI patch from [zhubaohi/neo-g9-49-dp-ddcci](https://github.com/zhubaohi/neo-g9-49-dp-ddcci), so DDC works over DisplayPort as well as HDMI.
 
@@ -30,7 +30,7 @@ Static analysis of the stock 1015.0 image (SPARC V8, big-endian; the `Leon2M` ma
 - Why Auto dims SDR: under Auto the resolver checks for HDR first, but for SDR it also consults further input probes (FreeSync/colour metadata), and if any of them trips it picks a dimming state. There is no "SDR means off" branch.
 - No space in the image could be proven free for new code, so the patch reuses an existing handler. VCP `0xE7` is an engineering SET code (it toggles one scaler register bit) that no normal tool sends. Its handler at `0xC158` is reachable only through its own jump-table slot: the instruction before it is an unconditional branch, the only branch into its body from elsewhere is its own tail, and nothing at boot runs it.
 
-The first 11 instructions of that handler are replaced; the jump table is not touched:
+The first 11 instructions of that handler become the new SET body:
 
 ```text
 c158  d00c6004  ldub  [%l1+4], %o0       ! SH (high byte of the value)
@@ -46,21 +46,37 @@ c17c  10bfffca  ba    0xc0a4             ! the SET success path other handlers u
 c180  1b2a00df  sethi 0x2a00df, %o5      ! (delay) the base that path expects
 ```
 
-The rest of the old handler stays in place, unreachable. The new body was also run in an emulator with `SetOsdValue` stubbed: SL 0 to 3 calls it with `(0x5F, SL, 1)` and continues to the success path; other SL or SH values go to the unsupported path without calling anything.
+The readback lives in the next 7 instructions of the old handler, which the new body leaves unreachable: the old handler was the only code that reached them, including through its own path at `0xCE30`, and nothing else branches into them or points at them. The GET handler dispatches through a second jump table at `0xB560`, where `0xE7` had the default "unsupported" entry. The new handler is the stock GET handler of `0xDC` (at `0xD3B4`) with the Local Dimming item, and slot `0xE7` now points at it:
+
+```text
+c184  92102003  mov   3, %o1
+c188  d22fbfaf  stb   %o1, [%fp-0x51]    ! maximum 3
+c18c  c02fbfab  stb   %g0, [%fp-0x55]    ! result: supported
+c190  c02fbfae  stb   %g0, [%fp-0x52]    ! maximum, high byte
+c194  c02fbfb0  stb   %g0, [%fp-0x50]    ! current, high byte
+c198  108003ed  ba    0xd14c             ! GET 0xDC's tail: GetOsdValue(%o0) into the reply
+c19c  9010205f  mov   0x5f, %o0          ! (delay) OSD item: Local Dimming
+```
+
+`GetOsdValue(0x5F)` (`0xC85D8`) returns the byte the Local Dimming setter stores, which the OSD menu reads too.
+
+The rest of the old handler stays in place, unreachable. The new SET body was also run in an emulator with `SetOsdValue` stubbed: SL 0 to 3 calls it with `(0x5F, SL, 1)` and continues to the success path; other SL or SH values go to the unsupported path without calling anything. The readback was run in an emulator from the GET jump table through the real `GetOsdValue` to the reply path: for each stored setting 0 to 3 it reports "supported", maximum 3 and that value, while stock firmware reports 0xE7 as unsupported and GET `0xDC` is unchanged.
 
 ### What changes in the file
 
-35 bytes, all inside chunk 5:
+64 bytes, all inside chunk 5:
 
 - 1 byte at file `0x0CC48F`, `0x50` to `0x52`: the upstream DP patch.
-- 34 bytes in file `0x0370B8`..`0x0370E3`: the new handler (11 words; some bytes happen to be unchanged).
+- 34 bytes in file `0x0370B8`..`0x0370E3`: the new SET handler (11 words; some bytes happen to be unchanged).
+- 27 bytes in file `0x0370E4`..`0x0370FF`: the GET handler (7 words).
+- 2 bytes at file `0x03685E`..`0x03685F`: GET slot `0xE7`, `0x0000CA04` to `0x0000C184`.
 
-On 1015.0 the container uses sentinel checksums for chunks 5 to 8, so no header changes. The only integrity check is the updater's whole-file 16-bit byte sum, which goes in the filename. The builder checks the stock bytes at every site it reads or writes (the handler, the words on either side, the jump-table slots, the first word of each function it branches to) and stops on any mismatch.
+On 1015.0 the container uses sentinel checksums for chunks 5 to 8, so no header changes. The only integrity check is the updater's whole-file 16-bit byte sum, which goes in the filename. The builder checks the stock bytes at every site it reads or writes (the handler, the words on either side, the jump-table slots, the GET tail it branches into, the first word of each function it branches to) and stops on any mismatch.
 
 | File | sum16 | SHA-256 |
 | --- | --- | --- |
 | stock `M-A9549GGPA-1015.0` | `4063` | `afbfdde1a39b894ec2f0807a204518e474a67aa4e8a3be326dd6416d066787e1` |
-| DP + Local Dimming `M-A9549GGPA-0000.0[4246].img` | `4246` | `bddfa09fae2e09f7c47c6593ab4cfb7743ce9c547daa8e7d4414822563b3f69d` |
+| DP + Local Dimming `M-A9549GGPA-0000.0[4585].img` | `4585` | `b210493a390b21a0b37948fd80b4ede427132d974e1190ada803cdd97ba72052` |
 | DP only (rollback) `M-A9549GGPA-0000.0[4065].img` | `4065` | `70b3e49b45a9c6f9cf300834d4abe50454a7baefaf653f1bb206266f7dd4cd53` |
 
 The DP-only image is byte-identical to the one the upstream project publishes for 1015.0.
@@ -81,7 +97,7 @@ python3 -I firmware/patch_ld.py --dp-repo path/to/neo-g9-49-dp-ddcci path/to/M-A
 
 It accepts the zip or the `.img` inside it, and writes:
 
-- `build/M-A9549GGPA-0000.0[4246].img`: DP + Local Dimming
+- `build/M-A9549GGPA-0000.0[4585].img`: DP + Local Dimming
 - `build/rollback_dp_only/M-A9549GGPA-0000.0[4065].img`: DP only
 
 `--out DIR` changes the output directory. Check the SHA-256 against the table above before flashing.
@@ -91,7 +107,7 @@ It accepts the zip or the `.img` inside it, and writes:
 The same way as the upstream DP patch (see its README for the details and the recovery notes):
 
 1. Quick-format a USB stick as FAT32 (MBR).
-2. Copy only `M-A9549GGPA-0000.0[4246].img` to its root. Keep the name exactly: version `0000.0` makes the updater accept it whatever is installed, and `[4246]` is the checksum it verifies before it writes anything.
+2. Copy only `M-A9549GGPA-0000.0[4585].img` to its root. Keep the name exactly: version `0000.0` makes the updater accept it whatever is installed, and `[4585]` is the checksum it verifies before it writes anything.
 3. Plug it into the monitor's service USB port, then OSD → **Support** → **Software Update**.
 4. Do not cut power or pull the stick until the monitor restarts by itself.
 
@@ -102,9 +118,10 @@ With [BetterDisplay](https://github.com/waydabber/BetterDisplay)'s CLI:
 ```bash
 betterdisplaycli set -name="<your display>" -ddc -vcp=0xE7 -value=0   # Off
 betterdisplaycli set -name="<your display>" -ddc -vcp=0xE7 -value=3   # High
+betterdisplaycli get -name="<your display>" -ddc -vcp=0xE7             # 3
 ```
 
-Open the OSD after each write: its Local Dimming setting should show the value you sent. Then use `local_dimming = off|auto|low|high` in your `g9-mode` modes.
+Open the OSD after each write: its Local Dimming setting should show the value you sent. Change it in the OSD and read again: the read should follow. Then use `local_dimming = off|auto|low|high` in your `g9-mode` modes.
 
 ## Roll back
 
@@ -116,7 +133,6 @@ Open the OSD after each write: its Local Dimming setting should show the value y
 - Firmware 1015.0 only. The builder stops on any other image.
 - The old 0xE7 behaviour (an engineering toggle of one scaler register bit) is gone.
 - DDC can set Local Dimming in picture modes where the OSD greys it out; the monitor recomputes it on the next mode change.
-- No readback: the monitor does not answer reads of 0xE7.
 - A value set over DDC survives a power cycle (confirmed on a G95NA, 1015.0): it goes through the same save path as the OSD and the DDC brightness control. `g9-mode` sets it on every mode switch anyway.
 
 ## Credits

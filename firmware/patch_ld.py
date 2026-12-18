@@ -4,9 +4,12 @@
 Builds a firmware image with two changes to the stock M-A9549GGPA-1015.0 image:
 
   * the DisplayPort DDC/CI patch from zhubaohi/neo-g9-49-dp-ddcci (one byte), and
-  * a new body for the write-only SET handler of VCP 0xE7, which makes a write of
-    0 to 3 set Local Dimming to Off, Auto, Low or High through the same call the
-    OSD menu makes. See firmware/README.md.
+  * a new body for the SET handler of VCP 0xE7, which makes a write of 0 to 3 set
+    Local Dimming to Off, Auto, Low or High through the same call the OSD menu
+    makes, and
+  * a GET handler for VCP 0xE7 in the words that body left unused, which answers a
+    read with the current Local Dimming setting (0 to 3) the way the stock GET of
+    VCP 0xDC answers with its own setting. See firmware/README.md.
 
 It also writes the DisplayPort-only image (byte-identical to the one the upstream
 project publishes) as a rollback.
@@ -36,8 +39,8 @@ STOCK_SIZE = 7_878_784
 STOCK_SUM16 = 0x4063
 # Outputs; the builder refuses to write anything that does not hash to these.
 DP_ONLY_SHA256 = "70b3e49b45a9c6f9cf300834d4abe50454a7baefaf653f1bb206266f7dd4cd53"
-DP_LD_SHA256 = "bddfa09fae2e09f7c47c6593ab4cfb7743ce9c547daa8e7d4414822563b3f69d"
-CHANGED_BYTES = 35  # 1 DP byte + 34 bytes of the 0xE7 handler
+DP_LD_SHA256 = "b210493a390b21a0b37948fd80b4ede427132d974e1190ada803cdd97ba72052"
+CHANGED_BYTES = 64  # 1 DP byte + 34 (SET body) + 27 (GET body) + 2 (GET slot)
 
 # Leon2M (SPARC V8, big-endian) addresses are virtual addresses inside chunk 5;
 # file offset = chunk 5 payload start + VA.
@@ -49,6 +52,10 @@ SETOSDVALUE_VA = 0x0C8E48 # SetOsdValue(id, value, flag)
 UNSUPPORTED_VA = 0x00C024 # default SET slot: mov 1,%g1 ; ba 0xbef8
 SET_OK_VA = 0x00C0A4      # SET success tail: [0x2a00df+0xb9] |= 1 ; ba 0xc028
 LD_OSD_ITEM = 0x5F        # OSD item id of Local Dimming
+GET_TABLE_VA = 0x00B560   # GET VCP jump table (256 x u32)
+GET_DEFAULT_VA = 0x00CA04 # default GET slot: reply "unsupported"
+GET_VA = 0x00C184         # new GET handler: the old 0xE7 words after the new SET body
+GET_READ_VA = 0x00D14C    # tail of GET 0xDC: call GetOsdValue(%o0) ; ba 0xca20 ; stb %o0,[%fp-0x4f]
 
 # Stock bytes that must be present: the first 11 words of the 0xE7 handler,
 # and the words on either side of it.
@@ -58,6 +65,14 @@ STOCK_E7_HEAD = bytes.fromhex(
 GUARD_BEFORE = bytes.fromhex("10bfffb6" "82102001")   # VA 0xc150: ba 0xc028 ; mov 1,%g1 (no fallthrough)
 GUARD_AFTER_VA = 0x00C1C0
 GUARD_AFTER = bytes.fromhex("10bfff9a" "82102001" "4002ece6")  # end of 0xE7, head of the 0x1F handler
+# The next 7 words of the old 0xE7 handler. Only the old handler reached them (directly,
+# and from 0xce5c through its own SL=1 path at 0xce30), so the new SET body leaves them dead.
+STOCK_GET_SITE = bytes.fromhex(
+    "a01761c2" "ea14202e" "233fffe0" "822d4011" "9530600f" "940aa001" "c234202e")
+# The read tail of the stock GET 0xDC handler, which the new GET handler branches into.
+GET_READ_HEAD = bytes.fromhex("4002ed23" "01000000" "10bffe33" "d02fbfb1")
+# GET table entries that must hold their stock targets.
+GET_SLOTS = {0xE7: GET_DEFAULT_VA, 0xDC: 0x00D3B4}
 # First word of each function the new body branches to or calls.
 CALLEE_HEADS = {
     SETOSDVALUE_VA: bytes.fromhex("9de3bf98"),  # save %sp,-104,%sp
@@ -85,7 +100,18 @@ EXPECTED_NEW = bytes.fromhex(
     "d00c6004" "80a22000" "12bfffb1" "d20c6005" "80a26003" "18bfffae"
     "9010205f" "4002f335" "94102001" "10bfffca" "1b2a00df")
 
-G0, O0, O1, O2, O5, L1 = 0, 8, 9, 10, 13, 17
+# The new GET 0xE7 handler: the stock GET 0xDC handler (0xd3b4) with the Local Dimming item.
+#  c184 92102003 mov 3,%o1
+#  c188 d22fbfaf stb %o1,[%fp-0x51]     maximum, low byte
+#  c18c c02fbfab stb %g0,[%fp-0x55]     result: supported
+#  c190 c02fbfae stb %g0,[%fp-0x52]     maximum, high byte
+#  c194 c02fbfb0 stb %g0,[%fp-0x50]     current, high byte
+#  c198 108003ed ba 0xd14c              GetOsdValue(%o0) -> current, low byte; reply
+#  c19c 9010205f mov 0x5f,%o0           (delay) OSD item: Local Dimming
+EXPECTED_GET = bytes.fromhex(
+    "92102003" "d22fbfaf" "c02fbfab" "c02fbfae" "c02fbfb0" "108003ed" "9010205f")
+
+G0, O0, O1, O2, O5, FP, L1 = 0, 8, 9, 10, 13, 30, 17
 BA, BNE, BGU = 8, 9, 0xC
 
 
@@ -116,6 +142,21 @@ def bicc(cond: int, pc: int, target: int) -> int:
 
 def call(pc: int, target: int) -> int:
     return (1 << 30) | (((target - pc) // 4) & 0x3FFFFFFF)
+
+
+def stb(rd, rs1, off): return f3i(3, rd, 0x05, rs1, off)
+
+
+def get_handler_words() -> bytes:
+    """Encode the new GET 0xE7 handler at GET_VA."""
+    words = [movi(3, O1),
+             stb(O1, FP, -0x51),                        # maximum 3
+             stb(G0, FP, -0x55),                        # supported
+             stb(G0, FP, -0x52),
+             stb(G0, FP, -0x50)]
+    words.append(bicc(BA, GET_VA + 4 * len(words), GET_READ_VA))
+    words.append(movi(LD_OSD_ITEM, O0))                 # delay: GetOsdValue(0x5f)
+    return b"".join(struct.pack(">I", w) for w in words)
 
 
 def ld_handler_words() -> bytes:
@@ -165,6 +206,10 @@ def check_ld_sites(img: bytes, c5_start: int = C5_START) -> int:
         need(word(SET_TABLE_VA + 4 * code) == target, f"SET table slot 0x{code:02X} does not point at 0x{target:X}")
     for va, head in CALLEE_HEADS.items():
         need(at(va, len(head)) == head, f"unexpected code at 0x{va:X}")
+    need(at(GET_VA, len(STOCK_GET_SITE)) == STOCK_GET_SITE, "words for the GET handler: stock bytes not found")
+    need(at(GET_READ_VA, len(GET_READ_HEAD)) == GET_READ_HEAD, "GET 0xDC read tail: stock bytes not found")
+    for code, target in GET_SLOTS.items():
+        need(word(GET_TABLE_VA + 4 * code) == target, f"GET table slot 0x{code:02X} does not point at 0x{target:X}")
     return c5_start + E7_VA
 
 
@@ -177,12 +222,19 @@ def apply_dp(img: bytes, dp_off: int = DP_OFF) -> bytes:
 
 
 def apply_ld(img: bytes, c5_start: int = C5_START) -> bytes:
-    """Replace the first 11 words of the 0xE7 handler; every site is checked first."""
+    """Replace the first 18 words of the 0xE7 handler with the new SET and GET bodies,
+    and point GET slot 0xE7 at the GET body; every site is checked first."""
     e7 = check_ld_sites(img, c5_start)
     body = ld_handler_words()
     need(body == EXPECTED_NEW, "encoder disagrees with the hand-checked bytes")
+    get = get_handler_words()
+    need(get == EXPECTED_GET, "GET encoder disagrees with the hand-checked bytes")
     out = bytearray(img)
     out[e7:e7 + len(body)] = body
+    g = c5_start + GET_VA
+    out[g:g + len(get)] = get
+    slot = c5_start + GET_TABLE_VA + 4 * 0xE7
+    out[slot:slot + 4] = struct.pack(">I", GET_VA)
     return bytes(out)
 
 

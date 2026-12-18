@@ -35,6 +35,10 @@ def synthetic() -> bytearray:
         buf[P.C5_START + va:P.C5_START + va + len(data)] = data
 
     put(P.E7_VA, P.STOCK_E7_HEAD)
+    put(P.GET_VA, P.STOCK_GET_SITE)
+    put(P.GET_READ_VA, P.GET_READ_HEAD)
+    for code, target in P.GET_SLOTS.items():
+        put(P.GET_TABLE_VA + 4 * code, struct.pack(">I", target))
     put(P.E7_VA - len(P.GUARD_BEFORE), P.GUARD_BEFORE)
     put(P.GUARD_AFTER_VA, P.GUARD_AFTER)
     for code, target in P.SET_SLOTS.items():
@@ -54,6 +58,11 @@ def site_offsets() -> list[tuple[str, int]]:
              ("guard after", s + P.GUARD_AFTER_VA + len(P.GUARD_AFTER) - 1)]
     sites += [(f"SET slot 0x{c:02X}", s + P.SET_TABLE_VA + 4 * c + 3) for c in P.SET_SLOTS]
     sites += [(f"callee 0x{va:X}", s + va) for va in P.CALLEE_HEADS]
+    sites += [("dead words for GET, first byte", s + P.GET_VA),
+              ("dead words for GET, last byte", s + P.GET_VA + len(P.STOCK_GET_SITE) - 1),
+              ("GET read tail, first byte", s + P.GET_READ_VA),
+              ("GET read tail, last byte", s + P.GET_READ_VA + len(P.GET_READ_HEAD) - 1)]
+    sites += [(f"GET slot 0x{c:02X}", s + P.GET_TABLE_VA + 4 * c + 3) for c in P.GET_SLOTS]
     return sites
 
 
@@ -83,15 +92,52 @@ class Encoding(unittest.TestCase):
         self.assertEqual(P.E7_VA + 28 + 4 * (w & 0x3FFFFFFF), P.SETOSDVALUE_VA)
 
 
+class GetEncoding(unittest.TestCase):
+    def word(self, i):
+        return struct.unpack(">I", P.EXPECTED_GET[4 * i:4 * i + 4])[0]
+
+    def test_encoder_matches_hand_checked_bytes(self):
+        self.assertEqual(P.get_handler_words(), P.EXPECTED_GET)
+
+    def test_fits_the_dead_words_it_replaces(self):
+        self.assertEqual(len(P.EXPECTED_GET), 28)
+        self.assertEqual(len(P.STOCK_GET_SITE), 28)
+        # The dead words start right after the new SET body and end before the old 0xE7 tail.
+        self.assertEqual(P.GET_VA, P.E7_VA + len(P.EXPECTED_NEW))
+        self.assertLessEqual(P.GET_VA + 28, 0xC1B0)
+
+    def test_branches_to_the_read_tail_of_get_0xdc(self):
+        w = self.word(5)
+        disp = w & 0x3FFFFF
+        if disp & 0x200000:
+            disp -= 1 << 22
+        self.assertEqual(w >> 22 & 0x3FF, 0b0001000010)  # ba (cond 8, op2 2), no annul
+        self.assertEqual(P.GET_VA + 20 + 4 * disp, P.GET_READ_VA)
+
+    def test_reads_the_local_dimming_item_with_max_3(self):
+        self.assertEqual(self.word(0), 0x92102003)  # mov 3,%o1: maximum
+        self.assertEqual(self.word(6), 0x9010205F)  # (delay) mov 0x5f,%o0: GetOsdValue(0x5f)
+
+
 class Sites(unittest.TestCase):
     def test_ld_patch_lands_on_the_handler_and_nowhere_else(self):
         stock = bytes(synthetic())
         mod = P.apply_ld(stock)
         e7 = P.C5_START + P.E7_VA
+        get = P.C5_START + P.GET_VA
+        slot = P.C5_START + P.GET_TABLE_VA + 4 * 0xE7
         self.assertEqual(mod[e7:e7 + 44], P.EXPECTED_NEW)
+        self.assertEqual(mod[get:get + 28], P.EXPECTED_GET)
+        self.assertEqual(struct.unpack(">I", mod[slot:slot + 4])[0], P.GET_VA)
         changed = P.diff_offsets(stock, mod)
         self.assertEqual(len(changed), P.CHANGED_BYTES - 1)
-        self.assertTrue(all(e7 <= i < e7 + 44 for i in changed))
+        self.assertTrue(all(e7 <= i < get + 28 or slot <= i < slot + 4 for i in changed))
+
+    def test_other_get_slots_are_left_alone(self):
+        stock = bytes(synthetic())
+        mod = P.apply_ld(stock)
+        dc = P.C5_START + P.GET_TABLE_VA + 4 * 0xDC
+        self.assertEqual(mod[dc:dc + 4], stock[dc:dc + 4])
 
     def test_dp_patch_changes_one_byte(self):
         stock = bytes(synthetic())
@@ -99,7 +145,8 @@ class Sites(unittest.TestCase):
         self.assertEqual(P.diff_offsets(stock, dp), {P.DP_OFF})
         self.assertEqual(dp[P.DP_OFF], 0x52)
 
-    def test_both_patches_change_35_bytes(self):
+    def test_both_patches_change_64_bytes(self):
+        self.assertEqual(P.CHANGED_BYTES, 64)
         stock = bytes(synthetic())
         self.assertEqual(len(P.diff_offsets(stock, P.apply_ld(P.apply_dp(stock)))), P.CHANGED_BYTES)
 
@@ -137,7 +184,8 @@ class Names(unittest.TestCase):
 
     def test_patches_move_sum16_by_their_byte_deltas(self):
         stock = bytes(synthetic())
-        delta = sum(P.EXPECTED_NEW) - sum(P.STOCK_E7_HEAD) + 2
+        delta = (sum(P.EXPECTED_NEW) - sum(P.STOCK_E7_HEAD) + sum(P.EXPECTED_GET) - sum(P.STOCK_GET_SITE)
+                 + sum(struct.pack(">I", P.GET_VA)) - sum(struct.pack(">I", P.GET_DEFAULT_VA)) + 2)
         self.assertEqual(P.sum16(P.apply_ld(P.apply_dp(stock))), (P.sum16(stock) + delta) & 0xFFFF)
 
 
@@ -171,9 +219,9 @@ class RealImage(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = P.main(["--dp-repo", os.environ["G9_DP_REPO"], os.environ["G9_STOCK_IMG"], "--out", out])
             self.assertEqual(rc, 0)
-            ld = os.path.join(out, "M-A9549GGPA-0000.0[4246].img")
+            ld = os.path.join(out, "M-A9549GGPA-0000.0[4585].img")
             dp = os.path.join(out, "rollback_dp_only", "M-A9549GGPA-0000.0[4065].img")
-            for path, want in ((ld, "bddfa09fae2e09f7c47c6593ab4cfb7743ce9c547daa8e7d4414822563b3f69d"),
+            for path, want in ((ld, "b210493a390b21a0b37948fd80b4ede427132d974e1190ada803cdd97ba72052"),
                                (dp, "70b3e49b45a9c6f9cf300834d4abe50454a7baefaf653f1bb206266f7dd4cd53")):
                 with open(path, "rb") as f:
                     self.assertEqual(hashlib.sha256(f.read()).hexdigest(), want)
