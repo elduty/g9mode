@@ -2,11 +2,12 @@
 
 **Hotkeys that switch a Samsung Odyssey Neo G9 49" (G95NA) between display modes you define on a Mac: HDR, refresh rate, ICC profile, monitor RGB, brightness and Local Dimming, one key each. The mode can also follow the app in front. Includes a small firmware patch that makes Local Dimming controllable and readable over DDC/CI.**
 
-A mode is a section in a config file, with only the settings you want it to change. For example, a calibrated photo mode, a brighter work mode and an HDR mode for games and films:
+A mode is a section in a config file, with only the settings you want it to change. For example, a calibrated photo mode, a film mode, a brighter work mode and an HDR mode for games and films:
 
 | Mode | What it sets |
 | --- | --- |
 | photo | HDR off, 120 Hz, `G9-Photo.icc`, its RGB gains and brightness, Local Dimming Off |
+| film | the photo calibration with Local Dimming High and a lower brightness, for SDR films |
 | work | HDR off, 120 Hz, `G9-Work.icc`, its RGB gains and brightness, Local Dimming Off |
 | hdr | HDR on, 120 Hz, the BT.2020 profile, Local Dimming High |
 
@@ -66,13 +67,23 @@ The monitor settings go through BetterDisplay's hardware controls, so its slider
 ```ini
 [photo]
 key = P
-apps = Adobe Lightroom Classic, Plex (full screen)
+apps = Adobe Lightroom Classic
 hdr = off
 refresh = 120
 profile = G9-Photo.icc
 rgb = 43 46 50
 brightness = 24
 local_dimming = off
+
+[film]
+key = F
+apps = Plex (full screen)
+hdr = off
+refresh = 120
+profile = G9-Photo.icc
+rgb = 43 46 50
+brightness = 20
+local_dimming = high
 
 [work]
 key = W
@@ -95,11 +106,13 @@ local_dimming = high
 
 The values above are one monitor's calibration; use your own.
 
+On the maintainer's monitor (firmware 1015.0), SDR films with Local Dimming Off show grey blacks and a glow from the backlight. High makes the blacks black without visible loss of shadow detail, but it brightens the whole picture, so `film` has a lower brightness than `photo`. Some owners report a wrong SDR gamma with High on other firmware versions; compare Off and High on a dark scene on your own monitor. For photo editing and the desktop, keep Local Dimming off: with still images and windows, the backlight zones show as halos and brightness that shifts as you move things.
+
 macOS can keep the last SDR profile assigned when HDR turns on, and a profile calibrated in SDR is wrong there. The example gives the `hdr` mode macOS's built-in BT.2020 profile instead. On the maintainer's monitor, Display P3 made everything too red in HDR; BT.2020 looked the same as the monitor's own profile and has the same path on every Mac. In the monitor's menu, use the HDR Standard picture mode. Use that mode for HDR games and films only; SDR ones look better in a calibrated SDR mode.
 
 ### Automatic switching
 
-With `apps`, the mode follows the app in front. In the example above, Lightroom switches to `photo`, Plex does so only in full screen, or to `hdr` if it plays an HDR film there, and any other app switches back to `work`. A switch happens 2 seconds after the front app changes, or enters or leaves full screen, so passing through an app does nothing. Without `apps` in any mode, only you switch modes.
+With `apps`, the mode follows the app in front. In the example above, Lightroom switches to `photo`, Plex in full screen to `film`, or to `hdr` if it plays an HDR film there, and any other app switches back to `work`. A switch happens 2 seconds after the front app changes, or enters or leaves full screen, so passing through an app does nothing. Without `apps` in any mode, only you switch modes.
 
 - Write app names as the menu bar shows them, or use bundle IDs (`osascript -e 'id of app "Plex"'` prints one). Upper and lower case don't matter.
 - `(full screen)` after a name limits the rule to when the app fills the screen. It needs Hammerspoon's Accessibility permission.
