@@ -829,6 +829,21 @@ pct() { awk -v v="$1" 'BEGIN { if (v ~ /^[0-9.]+$/) printf "%d", v * 100 + 0.5; 
 # hw <param>: read one hardware control as 0-100, or fail.
 hw() { local v; v="$(bd get "-$1")" || return 1; pct "$v"; }
 
+# ddc_reading <vcp>: the monitor's own value of a VCP code, or fail unless it is
+# a number from 0 to 100.
+ddc_reading() { local v; v="$(bd get -ddc "-vcp=$1")" && level "$v" && printf '%s' "$v"; }
+
+# in_hdr [i]: succeed if mode <i> runs in HDR: its own hdr setting, or, for a
+# mode without one (or no mode), the display's HDR state now. In HDR,
+# BetterDisplay's brightness doesn't reach the monitor, which keeps its own.
+in_hdr() {
+    [[ -n "${1:-}" && -n "${MODE_HDR[$1]}" ]] && { [[ "${MODE_HDR[$1]}" == on ]]; return; }
+    [[ "$(bd get -hdr 2>/dev/null)" == on ]]
+}
+
+# brightness_now [i]: the monitor's brightness as mode <i> sees it, 0-100, or fail.
+brightness_now() { if in_hdr "${1:-}"; then ddc_reading 0x10; else reading hardwareBrightness; fi; }
+
 # apply_mode <i>: apply one mode in the fixed order and print the result. Sets
 # MON_OK to 0 if a monitor write failed, else 1; BRIGHT_OK likewise for the
 # brightness alone.
@@ -894,12 +909,13 @@ apply_mode() {
         bd set "-hardwareContrast=${MODE_CONTRAST[i]}%" || { ok=0; hand+=("Contrast ${MODE_CONTRAST[i]}"); }
     fi
     if [[ -n "${MODE_BRIGHT[i]}" ]]; then
-        local bright_ok=1
+        local bright_ok=1 hdr_bright=0
+        in_hdr "$i" && hdr_bright=1
         bd set "-hardwareBrightness=${MODE_BRIGHT[i]}%" || bright_ok=0
         # In HDR, BetterDisplay's write doesn't reach the monitor, which keeps
         # a brightness of its own for HDR: set that over DDC as well, so
         # BetterDisplay's value and the monitor's agree.
-        if [[ "${MODE_HDR[i]}" == on ]]; then
+        if (( hdr_bright )); then
             bd set -ddc -vcp=0x10 "-value=${MODE_BRIGHT[i]}" || bright_ok=0
         fi
         (( bright_ok )) || { ok=0 BRIGHT_OK=0; hand+=("Brightness ${MODE_BRIGHT[i]}"); }
@@ -938,7 +954,7 @@ switch_mode() {
         if [[ "$i" != "$FALLBACK" ]]; then
             keep="$ST_BRIGHT"
             if [[ "$ST_MODE" == "${MODE_NAME[FALLBACK]}" && -z "$keep" ]]; then
-                keep="$(hw hardwareBrightness)" && level "$keep" || keep=""
+                keep="$(brightness_now)" || keep=""
             fi
         elif [[ -n "$auto" && -n "$ST_BRIGHT" ]]; then
             MODE_BRIGHT[i]="$ST_BRIGHT"
@@ -990,9 +1006,7 @@ differs() { [[ "$2" == "$3" ]] || { printf '%s is %s, should be %s\n' "$1" "$2" 
 # reading <parameter>: like hw, but fail unless it is a number from 0 to 100.
 reading() { local v; v="$(hw "$1")" && level "$v" && printf '%s' "$v"; }
 
-# ddc_reading <vcp>: the monitor's own value of a VCP code, or fail unless it is
-# a number from 0 to 100.
-ddc_reading() { local v; v="$(bd get -ddc "-vcp=$1")" && level "$v" && printf '%s' "$v"; }
+
 
 # triple <parameter>: the red, green and blue value of a monitor control, like
 # 43/46/50, or fail. <parameter> is HardwareGain or HardwareBlackLevel.
@@ -1035,11 +1049,7 @@ differences() {
     fi
     if [[ -n "${MODE_BRIGHT[i]}" && "$i" != "$FALLBACK" ]]; then
         # In HDR, BetterDisplay's value is only what it was last told.
-        if [[ "${MODE_HDR[i]}" == on ]]; then
-            now="$(ddc_reading 0x10)" || die "could not read the monitor's brightness"
-        else
-            now="$(reading hardwareBrightness)" || die "could not read the monitor's brightness"
-        fi
+        now="$(brightness_now "$i")" || die "could not read the monitor's brightness"
         differs "Brightness" "$now" "${MODE_BRIGHT[i]}"
     fi
     return 0

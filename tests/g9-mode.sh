@@ -42,8 +42,10 @@ setup() {
     export XDG_CONFIG_HOME="$ROOT/config"
     export XDG_STATE_HOME="$ROOT/state"
     # G9T_PS: what ps says the lock's holder runs. G9T_BRIGHT: what BetterDisplay
-    # reads as the monitor's brightness; "fail" makes the read fail.
-    export G9T_PS="" G9T_BRIGHT=""
+    # reads as the monitor's brightness; "fail" makes the read fail. G9T_HDR:
+    # what BetterDisplay reads as HDR (default off). G9T_RAW: what the monitor
+    # answers for brightness over DDC (VCP 0x10).
+    export G9T_PS="" G9T_BRIGHT="" G9T_HDR="" G9T_RAW=""
     # G9T_HANG: a CLI call containing this text never answers.
     export G9T_HANG=""
     unset G9_LOCK_WAIT G9_CLI_TIMEOUT
@@ -54,7 +56,7 @@ setup() {
     : > "$LOG"
     printf '#!/bin/sh\necho %s\n' "$os" > "$BIN/uname"
     # shellcheck disable=SC2016  # $* must reach the stub unexpanded
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n[ -n "$G9T_HANG" ] && case "$*" in *"$G9T_HANG"*) exec /bin/sleep 20;; esac\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; "get "*-hardwareBrightness) [ "$G9T_BRIGHT" = fail ] && exit 4; [ -n "$G9T_BRIGHT" ] && echo "$G9T_BRIGHT";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n[ -n "$G9T_HANG" ] && case "$*" in *"$G9T_HANG"*) exec /bin/sleep 20;; esac\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; "get "*-hardwareBrightness) [ "$G9T_BRIGHT" = fail ] && exit 4; [ -n "$G9T_BRIGHT" ] && echo "$G9T_BRIGHT";; "get "*-hdr) echo "${G9T_HDR:-off}";; "get "*-vcp=0x10) echo "$G9T_RAW";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
     # defaults reads $G9T_DEFAULTS (key=value lines); the display has tag 3 and
     # both BetterDisplay brightness settings off unless a case says otherwise.
     export G9T_DEFAULTS="$ROOT/defaults.txt" G9T_IDENTIFIERS="$ROOT/identifiers.txt"
@@ -326,7 +328,7 @@ setup; config "[reading]" "brightness = 15"
 run reading
 check "a brightness-only mode exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "a brightness-only mode sends only the brightness" \
-    "set -name=$D -hardwareBrightness=15%" "get -identifiers"
+    "get -name=$D -hdr" "set -name=$D -hardwareBrightness=15%" "get -identifiers"
 
 setup; config "[empty]"
 run empty
@@ -362,6 +364,12 @@ expect_log "an HDR mode sets its brightness through BetterDisplay and over DDC, 
 setup Darwin 0 4; config "[hb]" "hdr = on" "brightness = 100"
 run hb
 check "a failed HDR brightness is reported by hand once ($OUT)" bash -c '[[ $1 == *"set Brightness 100 by hand"* && $1 != *Brightness\ 100,* ]]' _ "$OUT"
+setup; G9T_HDR=on; config "[nb]" "brightness = 15"
+run nb
+expect_log "a mode without hdr, run while HDR is on, sets the HDR brightness over DDC too" \
+    "get -name=$D -hdr" \
+    "set -name=$D -hardwareBrightness=15%" \
+    "set -name=$D -ddc -vcp=0x10 -value=15" "get -identifiers"
 setup; config "[sb]" "hdr = off" "brightness = 30"
 run sb
 expect_log "an SDR mode sets its brightness through BetterDisplay only" \
@@ -434,7 +442,7 @@ expect_log "monitor settings go through BetterDisplay, in the fixed order, Local
     "set -name=$D -greenHardwareBlackLevel=51%" \
     "set -name=$D -blueHardwareBlackLevel=52%" \
     "set -name=$D -hardwareContrast=55%" \
-    "set -name=$D -hardwareBrightness=30%" \
+    "get -name=$D -hdr" "set -name=$D -hardwareBrightness=30%" \
     "set -name=$D -volume=20%" "get -identifiers"
 check "the summary names every value ($OUT)" has "$OUT" "full: RGB 40/41/42, black level 50/51/52, contrast 55, brightness 30, volume 20, Local Dimming Low."
 
@@ -522,13 +530,13 @@ setup; auto_modes
 run photo
 check "a mode by hand exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 state_is "a first switch by hand is recorded" "mode = photo" "by = hand" "change = 1"
-expect_log "a first switch by hand reads no brightness" "set -name=$D -hardwareBrightness=24%" "get -identifiers"
+expect_log "a first switch by hand reads no brightness" "get -name=$D -hdr" "set -name=$D -hardwareBrightness=24%" "get -identifiers"
 check "nothing but the state file is left behind" [ "$(ls -A "$XDG_STATE_HOME/g9-mode")" == state ]
 
 setup; state "mode = play" "by = auto" "change = 08"; config "[a]" "brightness = 1"
 run a
 state_is "the counter is decimal, even with a leading zero" "mode = a" "by = hand" "change = 9"
-expect_log "without apps, nothing more is sent" "set -name=$D -hardwareBrightness=1%" "get -identifiers"
+expect_log "without apps, nothing more is sent" "get -name=$D -hdr" "set -name=$D -hardwareBrightness=1%" "get -identifiers"
 
 # damaged <name> <state lines...>: the file counts as missing.
 damaged() {
@@ -549,7 +557,7 @@ setup; auto_modes; rm -rf "$XDG_STATE_HOME"; mkdir -p "$XDG_STATE_HOME"; : > "$X
 run photo
 check "an unwritable state folder: the mode still applies (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 check "an unwritable state folder: a warning ($OUT)" has "$OUT" "Warning"
-expect_log "an unwritable state folder: the mode is sent" "set -name=$D -hardwareBrightness=24%" "get -identifiers"
+expect_log "an unwritable state folder: the mode is sent" "get -name=$D -hdr" "set -name=$D -hardwareBrightness=24%" "get -identifiers"
 run --auto 0 photo
 check "an unwritable state folder: --auto fails (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
 check "an unwritable state folder: --auto names it ($OUT)" has "$OUT" "$XDG_STATE_HOME/g9-mode"
@@ -618,11 +626,15 @@ echo "remembered brightness"
 setup; auto_modes; state "mode = work" "by = auto" "change = 4"; G9T_BRIGHT=0.22
 run --auto 4 photo
 expect_log "leaving the fallback reads the brightness first" \
-    "get -identifiers" "get -name=$D -hardwareBrightness" "set -name=$D -hardwareBrightness=24%"
+    "get -identifiers" "get -name=$D -hdr" "get -name=$D -hardwareBrightness" "get -name=$D -hdr" "set -name=$D -hardwareBrightness=24%"
 state_is "leaving the fallback remembers it" "mode = photo" "by = auto" "change = 5" "brightness = 22"
 run --auto 5 work
 check "an automatic return restores it ($OUT)" has "$(cat "$LOG")" "-hardwareBrightness=22%"
 state_is "after a return nothing is remembered" "mode = work" "by = auto" "change = 6"
+
+setup; auto_modes; state "mode = work" "by = auto" "change = 4"; G9T_BRIGHT=0.22; G9T_HDR=on; G9T_RAW=60
+run --auto 4 photo
+state_is "leaving the fallback while HDR is on remembers the monitor's HDR brightness" "mode = photo" "by = auto" "change = 5" "brightness = 60"
 
 setup; auto_modes; state "mode = work" "by = hand" "change = 4"; G9T_BRIGHT=0.22
 run photo
@@ -631,11 +643,11 @@ state_is "leaving the fallback by hand remembers it too" "mode = photo" "by = ha
 setup; config "[photo]" "apps = Lightroom" "[work]" "apps = everything else"
 state "mode = photo" "by = auto" "change = 5" "brightness = 22"
 run --auto 5 work
-expect_log "it is restored for a fallback without a brightness" "get -identifiers" "set -name=$D -hardwareBrightness=22%"
+expect_log "it is restored for a fallback without a brightness" "get -identifiers" "get -name=$D -hdr" "set -name=$D -hardwareBrightness=22%"
 
 setup; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 22"
 run work
-expect_log "the fallback by hand uses the config's brightness" "set -name=$D -hardwareBrightness=35%" "get -identifiers"
+expect_log "the fallback by hand uses the config's brightness" "get -name=$D -hdr" "set -name=$D -hardwareBrightness=35%" "get -identifiers"
 state_is "the fallback by hand forgets it" "mode = work" "by = hand" "change = 6"
 
 setup; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 22"
@@ -713,7 +725,7 @@ checking() {
     setup; profile "G9 Photo.icc"
     config "[photo]" "hdr = off" "refresh = 120" "profile = G9 Photo.icc" "rgb = 43 46 50" "black_level = 50 50 50" \
         "contrast = 50" "brightness = 24" "volume = 10" "local_dimming = off" "apps = Lightroom" \
-        "[work]" "brightness = 35" "apps = everything else" "[plain]" "[film]" "hdr = on" "brightness = 100"
+        "[work]" "brightness = 35" "apps = everything else" "[plain]" "[film]" "hdr = on" "brightness = 100" "[dim]" "brightness = 50"
     state "mode = $1" "by = auto" "change = 5"
     monitor
 }
@@ -766,6 +778,10 @@ check "a DDC reading above 100 is a failure too (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
 checking photo; monitor raw=80
 run check
 check "an SDR mode doesn't read it over DDC (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+checking dim; monitor hdr=on bright=0.5 raw=40
+run check
+check "a mode without hdr, while HDR is on, reads it over DDC too (rc=$RC: $OUT)" \
+    [ "$RC$OUT" == "4Brightness is 40, should be 50" ]
 checking photo; monitor bright=fail
 run check
 check "a failed read is a failure, not a difference (rc=$RC)" [ "$RC" -eq 1 ]
