@@ -34,9 +34,13 @@
 #                                   combination like shift+cmd+W
 #              apps = A, B (full screen)   the apps that switch to this mode:
 #                                   names as the menu bar shows them, or bundle
-#                                   IDs; Plex (HDR film): while Plex plays one
-#                                   in full screen; "everything else" marks the
-#                                   mode for all other apps
+#                                   IDs; "everything else" marks the mode for
+#                                   all other apps. After a name:
+#                                   (full screen): while it fills the screen;
+#                                   (full screen video): Safari only, while a
+#                                   video is full screen in it;
+#                                   (HDR video): Plex or Safari, while an HDR
+#                                   video plays full screen ((HDR film) works)
 #              hdr = on|off         macOS HDR
 #              refresh = 120        refresh rate in Hz (24-240)
 #              profile = X.icc      ICC profile: a name in ~/Library/ColorSync/
@@ -242,15 +246,23 @@ app_rules() {
             read -r -a words <<< "$(lower "$word")"
             case "${words[*]-}" in
                 "full screen") word=" (full screen)" ;;
-                "hdr film")
+                "full screen video")
                     case "$(lower "$item")" in
-                        ""|plex|tv.plex.desktop) ;;
-                        *) printf "(HDR film) only works for Plex (tv.plex.desktop), not '%s'" "$item"; return 1 ;;
+                        ""|safari|com.apple.safari) ;;
+                        *) printf "(full screen video) only works for Safari (com.apple.Safari), not '%s'" "$item"; return 1 ;;
                     esac
-                    word=" (HDR film)"
+                    word=" (full screen video)"
+                    ;;
+                # (HDR film) is the old name of (HDR video).
+                "hdr film"|"hdr video")
+                    case "$(lower "$item")" in
+                        ""|plex|tv.plex.desktop|safari|com.apple.safari) ;;
+                        *) printf "(HDR video) only works for Plex and Safari, not '%s'" "$item"; return 1 ;;
+                    esac
+                    word=" (HDR video)"
                     ;;
                 *)
-                    printf "unknown word in brackets: (%s); use (full screen), (HDR film), or the app's bundle ID if the brackets are part of its name" "$word"
+                    printf "unknown word in brackets: (%s); use (full screen), (full screen video), (HDR video), or the app's bundle ID if the brackets are part of its name" "$word"
                     return 1
                     ;;
             esac
