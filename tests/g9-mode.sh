@@ -282,14 +282,14 @@ echo "photo"
 setup; profile G9-Photo.icc
 run photo
 check "photo exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
-expect_log "photo: HDR off at 120 Hz, the profile, RGB, brightness, Local Dimming Off" \
+expect_log "photo: Local Dimming Off first, then HDR off at 120 Hz, the profile, RGB, brightness" \
+    "set -name=$D -ddc -vcp=0xE7 -value=0" \
     "set -name=$D -hdr=off -refreshRate=120Hz" \
     "set -name=$D -colorProfileURL=file://$PROF/G9-Photo.icc -protectSDRProfile=on" \
     "set -name=$D -redHardwareGain=43%" \
     "set -name=$D -greenHardwareGain=46%" \
     "set -name=$D -blueHardwareGain=50%" \
-    "set -name=$D -hardwareBrightness=24%" \
-    "set -name=$D -ddc -vcp=0xE7 -value=0" "get -identifiers"
+    "set -name=$D -hardwareBrightness=24%" "get -identifiers"
 check "photo names the mode and what it set ($OUT)" has "$OUT" "photo: HDR off, 120Hz, G9-Photo.icc, RGB 43/46/50, brightness 24, Local Dimming Off."
 check "photo asks for nothing by hand ($OUT)" lacks "$OUT" "by hand"
 
@@ -298,13 +298,13 @@ setup; profile G9-Work.icc
 run work
 check "work exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "work: its own profile, RGB and brightness" \
+    "set -name=$D -ddc -vcp=0xE7 -value=0" \
     "set -name=$D -hdr=off -refreshRate=120Hz" \
     "set -name=$D -colorProfileURL=file://$PROF/G9-Work.icc -protectSDRProfile=on" \
     "set -name=$D -redHardwareGain=42%" \
     "set -name=$D -greenHardwareGain=46%" \
     "set -name=$D -blueHardwareGain=50%" \
-    "set -name=$D -hardwareBrightness=35%" \
-    "set -name=$D -ddc -vcp=0xE7 -value=0" "get -identifiers"
+    "set -name=$D -hardwareBrightness=35%" "get -identifiers"
 
 setup; profile G9-Photo.icc
 run work
@@ -316,9 +316,9 @@ echo "play"
 setup
 run play
 check "play exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
-expect_log "play: HDR on at 120 Hz, then Local Dimming High; no profile, RGB or brightness" \
-    "set -name=$D -hdr=on -refreshRate=120Hz" \
-    "set -name=$D -ddc -vcp=0xE7 -value=3" "get -identifiers"
+expect_log "play: Local Dimming High, then HDR on at 120 Hz; no profile, RGB or brightness" \
+    "set -name=$D -ddc -vcp=0xE7 -value=3" \
+    "set -name=$D -hdr=on -refreshRate=120Hz" "get -identifiers"
 check "play reports Local Dimming High ($OUT)" has "$OUT" "play: HDR on, 120Hz, Local Dimming High."
 
 echo "custom modes"
@@ -338,9 +338,9 @@ setup; : > "$PROF/Display P3.icc"; config "[hdr]" "key = H" "hdr = on" "refresh 
 run hdr
 check "an HDR mode with a profile exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "an HDR mode applies its profile after HDR is on, with HDR protection" \
+    "set -name=$D -ddc -vcp=0xE7 -value=3" \
     "set -name=$D -hdr=on -refreshRate=120Hz" \
-    "set -name=$D -colorProfileURL=file://$PROF/Display%20P3.icc -protectHDRProfile=on" \
-    "set -name=$D -ddc -vcp=0xE7 -value=3" "get -identifiers"
+    "set -name=$D -colorProfileURL=file://$PROF/Display%20P3.icc -protectHDRProfile=on" "get -identifiers"
 check "an HDR mode pauses before its profile" [ "$(cat "$ROOT/sleep.log" 2>/dev/null)" == "0" ]
 check "an HDR mode reports its profile ($OUT)" has "$OUT" "hdr: HDR on, 120Hz, Display P3.icc, Local Dimming High."
 
@@ -348,8 +348,8 @@ setup; config "[film]" "key = F" "hdr = on" "refresh = 24" "local_dimming = auto
 run film
 check "a fourth mode exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "a film mode at 24 Hz with Local Dimming Auto" \
-    "set -name=$D -hdr=on -refreshRate=24Hz" \
-    "set -name=$D -ddc -vcp=0xE7 -value=1" "get -identifiers"
+    "set -name=$D -ddc -vcp=0xE7 -value=1" \
+    "set -name=$D -hdr=on -refreshRate=24Hz" "get -identifiers"
 
 setup; config "[low]" "local_dimming = low"
 run low
@@ -408,7 +408,8 @@ expect_log "a non-ASCII profile name is encoded as UTF-8 bytes" \
 setup; config "[full]" "rgb = 40 41 42" "black_level = 50 51 52" "contrast = 55" "brightness = 30" "volume = 20" "local_dimming = low"
 run full
 check "every monitor setting applies (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
-expect_log "monitor settings go through BetterDisplay, in the fixed order" \
+expect_log "monitor settings go through BetterDisplay, in the fixed order, Local Dimming first" \
+    "set -name=$D -ddc -vcp=0xE7 -value=2" \
     "set -name=$D -redHardwareGain=40%" \
     "set -name=$D -greenHardwareGain=41%" \
     "set -name=$D -blueHardwareGain=42%" \
@@ -417,8 +418,7 @@ expect_log "monitor settings go through BetterDisplay, in the fixed order" \
     "set -name=$D -blueHardwareBlackLevel=52%" \
     "set -name=$D -hardwareContrast=55%" \
     "set -name=$D -hardwareBrightness=30%" \
-    "set -name=$D -volume=20%" \
-    "set -name=$D -ddc -vcp=0xE7 -value=2" "get -identifiers"
+    "set -name=$D -volume=20%" "get -identifiers"
 check "the summary names every value ($OUT)" has "$OUT" "full: RGB 40/41/42, black level 50/51/52, contrast 55, brightness 30, volume 20, Local Dimming Low."
 
 setup Darwin 0 4; config "[full]" "black_level = 50 50 50" "contrast = 55" "volume = 20"
@@ -438,13 +438,13 @@ setup Darwin 0 4; profile G9-Photo.icc
 run photo
 check "failed monitor writes do not fail the mode (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 expect_log "failed monitor writes: every write is still tried" \
+    "set -name=$D -ddc -vcp=0xE7 -value=0" \
     "set -name=$D -hdr=off -refreshRate=120Hz" \
     "set -name=$D -colorProfileURL=file://$PROF/G9-Photo.icc -protectSDRProfile=on" \
     "set -name=$D -redHardwareGain=43%" \
     "set -name=$D -greenHardwareGain=46%" \
     "set -name=$D -blueHardwareGain=50%" \
-    "set -name=$D -hardwareBrightness=24%" \
-    "set -name=$D -ddc -vcp=0xE7 -value=0" "get -identifiers"
+    "set -name=$D -hardwareBrightness=24%" "get -identifiers"
 check "failed monitor writes say what to set by hand ($OUT)" has "$OUT" "set RGB 43/46/50, Brightness 24 and Local Dimming Off by hand"
 
 setup Darwin 0 0 4; profile G9-Photo.icc
@@ -460,7 +460,8 @@ check "play with failing DDC says to set Local Dimming by hand ($OUT)" has "$OUT
 setup Darwin 3; profile G9-Photo.icc
 run photo
 check "a failing HDR/refresh step fails the mode" [ "$RC" -ne 0 ]
-expect_log "a failed HDR/refresh step stops before the profile" \
+expect_log "a failed HDR/refresh step stops before the profile; Local Dimming went first" \
+    "set -name=$D -ddc -vcp=0xE7 -value=0" \
     "set -name=$D -hdr=off -refreshRate=120Hz"
 
 setup; profile G9-Photo.icc; rm "$XDG_CONFIG_HOME/g9-mode/display"

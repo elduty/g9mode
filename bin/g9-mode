@@ -56,9 +56,9 @@
 #            controls, so its sliders follow. A key left out is not touched. The file is parsed, never sourced,
 #            and validated as a whole before anything is changed.
 #
-# A mode applies, in order: HDR and refresh, a settle pause if it sets HDR, the
-# profile, then the monitor writes (RGB gains, black levels, contrast,
-# brightness, volume, Local Dimming). If a
+# A mode applies, in order: Local Dimming, HDR and refresh, a settle pause if it
+# sets HDR, the profile, then the other monitor writes (RGB gains, black levels,
+# contrast, brightness, volume). If a
 # monitor write fails, the mode still succeeds and says what to set by hand.
 #
 # Every applied mode is recorded in ${XDG_STATE_HOME:-~/.local/state}/g9-mode/
@@ -834,12 +834,21 @@ hw() { local v; v="$(bd get "-$1")" || return 1; pct "$v"; }
 # brightness alone.
 MON_OK=1 BRIGHT_OK=1
 apply_mode() {
-    local i="$1" name="${MODE_NAME[$1]}" icc="" protect=SDR ok=1 r g b ld=0
+    local i="$1" name="${MODE_NAME[$1]}" icc="" protect=SDR ok=1 r g b ld=0 ld_hand=""
     local -a args=() hand=()
     if [[ -n "${MODE_PROFILE[i]}" ]]; then
         icc="${MODE_PROFILE[i]}"
         [[ "$icc" == /* ]] || icc="$PROFILES/$icc"
         [[ -f "$icc" ]] || die "[$name]: missing profile $icc"
+    fi
+    # Local Dimming first: going between Off and on blanks the backlight (0.3 s
+    # with the firmware patch), and before an HDR switch that blank falls inside
+    # the HDR one instead of coming as a second blackout. The setting is the same
+    # in SDR and HDR, so it carries over the switch.
+    if [[ -n "${MODE_LD[i]}" ]]; then
+        case "${MODE_LD[i]}" in off) ld=0 ;; auto) ld=1 ;; low) ld=2 ;; high) ld=3 ;; esac
+        # Reported last, in the order of the summary.
+        bd set -ddc -vcp=0xE7 "-value=$ld" || { ok=0; ld_hand="Local Dimming $(ld_label "${MODE_LD[i]}")"; }
     fi
     [[ -n "${MODE_HDR[i]}" ]] && args+=("-hdr=${MODE_HDR[i]}")
     [[ -n "${MODE_REFRESH[i]}" ]] && args+=("-refreshRate=${MODE_REFRESH[i]}Hz")
@@ -879,10 +888,7 @@ apply_mode() {
     if [[ -n "${MODE_VOL[i]}" ]]; then
         bd set "-volume=${MODE_VOL[i]}%" || { ok=0; hand+=("Volume ${MODE_VOL[i]}"); }
     fi
-    if [[ -n "${MODE_LD[i]}" ]]; then
-        case "${MODE_LD[i]}" in off) ld=0 ;; auto) ld=1 ;; low) ld=2 ;; high) ld=3 ;; esac
-        bd set -ddc -vcp=0xE7 "-value=$ld" || { ok=0; hand+=("Local Dimming $(ld_label "${MODE_LD[i]}")"); }
-    fi
+    [[ -n "$ld_hand" ]] && hand+=("$ld_hand")
     MON_OK="$ok"
     if (( ok )); then
         printf '%s: %s.\n' "$name" "$(mode_summary "$i")"
