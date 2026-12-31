@@ -683,8 +683,10 @@ STARTER
     # script. This runs as the terminal, so Hammerspoon's own permission to
     # control Safari can't be checked here.
     local apps answer
-    apps="$(load_modes >/dev/null 2>&1 && printf '%s\n' ${MODE_APPS[@]+"${MODE_APPS[@]}"})"
-    if [[ "$(lower "$apps")" == *"safari ("* ]]; then
+    apps="$(load_modes >/dev/null 2>&1 && printf '%s, ' ${MODE_APPS[@]+"${MODE_APPS[@]}"})"
+    apps="$(lower ", $apps")"
+    if [[ "$apps" == *", safari (full screen video),"* || "$apps" == *", safari (hdr video),"* \
+          || "$apps" == *", com.apple.safari (full screen video),"* || "$apps" == *", com.apple.safari (hdr video),"* ]]; then
         answer="$(osascript -l JavaScript -e 'var s = Application("Safari"); if (!s.running()) "notrunning"; else if (!s.windows.length) "nowindow"; else { s.doJavaScript("1", { in: s.windows[0].currentTab() }); "ok" }' 2>&1)"
         case "$answer" in
             ok)

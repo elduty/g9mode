@@ -329,6 +329,9 @@ check "no Safari window: the same todo ($OUT)" has "$OUT" "open a Safari window 
 fresh; safari_fixture "Safari (full screen video)"; export G9T_OSA_RC=1 G9T_OSA_ERR="something odd"
 run setup
 check "another error: todo: with its text ($OUT)" bash -c '[[ $1 == *"todo:"*"something odd"* ]]' _ "$OUT"
+fresh; safari_fixture "Safari (full screen), Lightroom"
+run setup
+check "only a plain Safari full-screen rule: Safari isn't asked ($OUT)" bash -c '[[ $1 != *"Allow JavaScript"* && ! -s "$2/osascript.log" ]]' _ "$OUT" "$LOGS"
 fresh; safari_fixture "Lightroom"
 run setup
 check "no Safari rule: Safari isn't asked ($OUT)" bash -c '[[ $1 != *Safari* && ! -s "$2/osascript.log" ]]' _ "$OUT" "$LOGS"
