@@ -257,6 +257,17 @@ check("a bundle ID", pick("Why", "com.x.y", false) == "a")
 check("a full-screen rule beats a plain one in an earlier mode", pick("Plex", "", true) == "b")
 check("a plain rule also counts in full screen", pick("Why", "com.x.Y", true) == "a")
 check("the fallback for anything else", pick("Safari", "com.apple.Safari", true) == "c")
+modes = M.parse("media-hdr\t\tx\tPlex (HDR video), Safari (HDR video)\n"
+  .. "media-sdr\t\tx\tPlex (full screen), Safari (full screen video)\n"
+  .. "work\t\tx\teverything else\n")
+check("an HDR video rule is parsed", modes[1].rules[2].app == "safari" and modes[1].rules[2].hdr and not modes[1].rules[2].video)
+check("a full-screen video rule is parsed", modes[2].rules[2].app == "safari" and modes[2].rules[2].video and not modes[2].rules[2].full)
+local function web(full, video, hdr) return M.pick(modes, { name = "Safari", bundle = "com.apple.Safari", full = full, video = video, hdr = hdr }) end
+check("Safari full screen with an HDR video", web(true, true, true) == "media-hdr")
+check("Safari full screen with an SDR video", web(true, true, false) == "media-sdr")
+check("a full-screen page without video", web(true, false, false) == "work")
+check("a video in a window", web(false, true, false) == "work")
+check("Plex still picks by full screen", M.pick(modes, { name = "Plex", bundle = "", full = true, hdr = false }) == "media-sdr")
 
 print("automatic: start")
 ready(LR, "work", "auto", 4, "photo\tctrl+alt+cmd+P\tx\t\nwork\tctrl+alt+cmd+W\tx\t\n")
@@ -308,7 +319,7 @@ check("the front app's windows are watched", events:find("resized") and events:f
 
 print("automatic: HDR films")
 local FILMS = "photo\tctrl+alt+cmd+P\tx\tPlex (full screen)\n"
-  .. "hdr\tctrl+alt+cmd+H\tx\tplex (HDR film)\n"
+  .. "hdr\tctrl+alt+cmd+H\tx\tplex (HDR video)\n"
   .. "work\tctrl+alt+cmd+W\tx\teverything else\n"
 local LOG = os.tmpname()
 -- The lines are from a real log of Plex for Mac, December 2026.

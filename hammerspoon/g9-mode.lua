@@ -5,8 +5,10 @@
 -- changes, or enters or leaves full screen, it runs `g9-mode --auto`. A mode
 -- picked by hand stays until the `everything else` mode is picked by hand, the
 -- Mac wakes, or this module loads.
--- For an `(HDR film)` rule it reads Plex's own log on this Mac, only while Plex
--- is full screen in front.
+-- For a `Plex (HDR video)` rule it reads Plex's own log on this Mac, only while
+-- Plex is full screen in front. For Safari's `(full screen video)` and `(HDR
+-- video)` rules it asks Safari's front tab, only while Safari is full screen in
+-- front.
 -- A menu bar item shows the mode that is on, warns when the display no longer
 -- matches it (`g9-mode check`), and lists the modes to pick from.
 -- Edited the config? Reload the Hammerspoon config to pick it up.
@@ -50,17 +52,19 @@ local menu
 
 local function read_state() return M.parse_state(M.read(M.state_file)) end
 
--- parse_rules(field): the fourth `list` field to an array of {app=, full=, hdr=}
--- with the names in lower case, and whether it is the fallback. The script has
--- trimmed the names, joined them with ", " and normalised "(full screen)" and
--- "(HDR film)".
+-- parse_rules(field): the fourth `list` field to an array of {app=, full=, hdr=,
+-- video=} with the names in lower case, and whether it is the fallback. The
+-- script has trimmed the names, joined them with ", " and normalised "(full
+-- screen)", "(full screen video)" and "(HDR video)".
 local function parse_rules(field)
   if field == "everything else" then return {}, true end
   local rules = {}
   for item in field:gmatch("[^,]+") do
     item = item:gsub("^ ", "")
-    local full, film = item:match("^(.*) %(full screen%)$"), item:match("^(.*) %(HDR film%)$")
-    table.insert(rules, { app = (full or film or item):lower(), full = full ~= nil, hdr = film ~= nil })
+    local full, video = item:match("^(.*) %(full screen%)$"), item:match("^(.*) %(full screen video%)$")
+    local hdr = item:match("^(.*) %(HDR video%)$")
+    table.insert(rules, { app = (full or video or hdr or item):lower(),
+      full = full ~= nil, hdr = hdr ~= nil, video = video ~= nil })
   end
   return rules, false
 end
@@ -118,24 +122,25 @@ function M.read(path)
   return text
 end
 
--- find_rule(modes, app, full, hdr): the name of the first mode with such a rule
--- for the app, or nil.
-local function find_rule(modes, app, full, hdr)
+-- find_rule(modes, app, full, hdr, video): the name of the first mode with such
+-- a rule for the app, or nil.
+local function find_rule(modes, app, full, hdr, video)
   local name, bundle = app.name:lower(), app.bundle:lower()
   for _, mode in ipairs(modes) do
     for _, rule in ipairs(mode.rules) do
-      if rule.full == full and rule.hdr == hdr and (rule.app == name or rule.app == bundle) then return mode.name end
+      if rule.full == full and rule.hdr == hdr and rule.video == (video or false) and (rule.app == name or rule.app == bundle) then return mode.name end
     end
   end
 end
 
 -- pick(modes, app): the name of the mode for an app {name=, bundle=, full=,
--- hdr=}, or nil. HDR film rules go first, then full-screen rules; then the order
--- of the config.
+-- hdr=, video=}, or nil. HDR video rules go first, then full-screen video rules,
+-- then full-screen rules; then the order of the config.
 function M.pick(modes, app)
-  local found = app.full and app.hdr and find_rule(modes, app, false, true)
-    or app.full and find_rule(modes, app, true, false)
-    or find_rule(modes, app, false, false)
+  local found = app.full and app.hdr and find_rule(modes, app, false, true, false)
+    or app.full and app.video and find_rule(modes, app, false, false, true)
+    or app.full and find_rule(modes, app, true, false, false)
+    or find_rule(modes, app, false, false, false)
   if found then return found end
   for _, mode in ipairs(modes) do
     if mode.fallback then return mode.name end
@@ -215,7 +220,7 @@ local function front()
   local name = (app:name() or ""):gsub("\u{200E}", "")
   local full = win ~= nil and (win:isFullScreen() or (screen ~= nil and fills(win, screen)))
   local found = { name = name, bundle = app:bundleID() or "", full = full, hdr = false }
-  if full and find_rule(auto.modes, found, false, true) then
+  if full and find_rule(auto.modes, found, false, true, false) then
     found.pid = app:pid()
     found.hdr = read_film(found.pid)
   end
@@ -224,7 +229,8 @@ end
 
 -- context(app): what has to change for another check to matter.
 local function context(app)
-  return (app.bundle ~= "" and app.bundle or app.name) .. (app.full and " full" or "") .. (app.hdr and " hdr" or "")
+  return (app.bundle ~= "" and app.bundle or app.name) .. (app.full and " full" or "")
+    .. (app.video and " video" or "") .. (app.hdr and " hdr" or "")
 end
 
 local check
