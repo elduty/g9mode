@@ -47,11 +47,12 @@ fresh() {
     export G9T_READ_ERR='The domain/default pair of (pro.betterdisplay.BetterDisplay, key) does not exist'
     unset G9_QUIT_WAIT G9_CLI_WAIT
     : > "$G9T_DEFAULTS"
-    local s
-    for s in osascript sleep; do
-        # shellcheck disable=SC2016
-        printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/%s.log"\nexit 0\n' "$LOGS" "$s" > "$BIN/$s"
-    done
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/sleep.log"\nexit 0\n' "$LOGS" > "$BIN/sleep"
+    # osascript: prints $G9T_OSA_OUT and $G9T_OSA_ERR (stderr), exits $G9T_OSA_RC.
+    unset G9T_OSA_OUT G9T_OSA_ERR G9T_OSA_RC
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/osascript.log"\n[ -n "${G9T_OSA_OUT:-}" ] && printf "%%s\\n" "$G9T_OSA_OUT"\n[ -n "${G9T_OSA_ERR:-}" ] && printf "%%s\\n" "$G9T_OSA_ERR" >&2\nexit "${G9T_OSA_RC:-0}"\n' "$LOGS" > "$BIN/osascript"
     # open also raises the flag the betterdisplaycli stub checks.
     # shellcheck disable=SC2016
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/open.log"\n: > "%s/opened"\nexit 0\n' "$LOGS" "$LOGS" > "$BIN/open"
@@ -302,6 +303,35 @@ fresh; full_fixture
 run setup
 run setup
 check "second run changes nothing ($OUT)" bash -c '[[ $1 != *fixed:* && $1 != *failed:* && ! -s "$2/osascript.log" && ! -s "$2/defaults.log" ]]' _ "$OUT" "$LOGS"
+
+echo "setup: Safari"
+# safari_fixture <apps>: a wired Mac whose config has a mode with these apps.
+safari_fixture() { full_fixture; printf '[v]\napps = %s\n[w]\napps = everything else\n' "$1" > "$(CONFIG_PATH)"; }
+fresh; safari_fixture "Safari (full screen video)"; export G9T_OSA_OUT=ok
+run setup
+check "Safari runs the page script: ok: ($OUT)" bash -c '[[ $1 == *"ok: Safari runs"* ]]' _ "$OUT"
+check "the ok line says Hammerspoon's permission isn't checked here" has "$OUT" "Hammerspoon's own Automation permission"
+fresh; safari_fixture "com.apple.Safari (HDR video)"
+export G9T_OSA_RC=1 G9T_OSA_ERR="execution error: Error: You must enable 'Allow JavaScript from Apple Events' in the Developer section of Safari Settings to use 'do JavaScript'. (8)"
+run setup
+check "JavaScript from Apple Events off: todo: naming it ($OUT)" bash -c '[[ $1 == *"todo:"*"Develop → Allow JavaScript from Apple Events"* ]]' _ "$OUT"
+check "and what it exposes" has "$OUT" "any tab"
+fresh; safari_fixture "Safari (full screen video)"
+export G9T_OSA_RC=1 G9T_OSA_ERR="execution error: Not authorized to send Apple events to Safari. (-1743)"
+run setup
+check "no Automation permission: todo: naming it ($OUT)" bash -c '[[ $1 == *"todo:"*Automation*Hammerspoon* ]]' _ "$OUT"
+fresh; safari_fixture "Safari (full screen video)"; export G9T_OSA_OUT=notrunning
+run setup
+check "Safari not running: todo: open a window ($OUT)" has "$OUT" "open a Safari window and run setup again"
+fresh; safari_fixture "Safari (full screen video)"; export G9T_OSA_OUT=nowindow
+run setup
+check "no Safari window: the same todo ($OUT)" has "$OUT" "open a Safari window and run setup again"
+fresh; safari_fixture "Safari (full screen video)"; export G9T_OSA_RC=1 G9T_OSA_ERR="something odd"
+run setup
+check "another error: todo: with its text ($OUT)" bash -c '[[ $1 == *"todo:"*"something odd"* ]]' _ "$OUT"
+fresh; safari_fixture "Lightroom"
+run setup
+check "no Safari rule: Safari isn't asked ($OUT)" bash -c '[[ $1 != *Safari* && ! -s "$2/osascript.log" ]]' _ "$OUT" "$LOGS"
 
 echo "modes: reserved name"
 fresh

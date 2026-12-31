@@ -679,6 +679,27 @@ STARTER
         say ok: "hotkeys are wired (Hammerspoon, g9-mode.lua, init.lua)"
     fi
 
+    # 7. Safari, when a mode has a Safari rule: it must let g9-mode run its page
+    # script. This runs as the terminal, so Hammerspoon's own permission to
+    # control Safari can't be checked here.
+    local apps answer
+    apps="$(load_modes >/dev/null 2>&1 && printf '%s\n' ${MODE_APPS[@]+"${MODE_APPS[@]}"})"
+    if [[ "$(lower "$apps")" == *"safari ("* ]]; then
+        answer="$(osascript -l JavaScript -e 'var s = Application("Safari"); if (!s.running()) "notrunning"; else if (!s.windows.length) "nowindow"; else { s.doJavaScript("1", { in: s.windows[0].currentTab() }); "ok" }' 2>&1)"
+        case "$answer" in
+            ok)
+                say ok: "Safari runs g9-mode's page script from this terminal; Hammerspoon's own Automation permission is checked on its first Safari poll, which names it in an alert if missing" ;;
+            notrunning|nowindow)
+                say todo: "open a Safari window and run setup again to check that Safari runs g9-mode's page script" ;;
+            *"Allow JavaScript from Apple Events"*)
+                say todo: "turn on Safari's Develop → Allow JavaScript from Apple Events for the Safari rules; it lets any app allowed to control Safari run script in any tab, logged-in sites included" ;;
+            *-1743*|*"Not authorized"*)
+                say todo: "allow Terminal and Hammerspoon to control Safari (System Settings → Privacy & Security → Automation)" ;;
+            *)
+                say todo: "Safari didn't run g9-mode's page script: $answer" ;;
+        esac
+    fi
+
     setup_finish
 }
 
