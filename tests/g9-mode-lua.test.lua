@@ -83,6 +83,11 @@ local function fresh(script_exists)
       return o
     end },
     uielement = { watcher = { windowResized = "resized", windowMoved = "moved", focusedWindowChanged = "focused" } },
+    osascript = { javascript = function(src)
+      rec.osa_src = src
+      local r = rec.osa or { true, "none" }
+      return r[1], r[2], r[3]
+    end },
   }
   -- Load as a module (hs.task present, so it calls M.load(); start fresh tables).
   return dofile("hammerspoon/g9-mode.lua")
@@ -440,6 +445,73 @@ check("a Plex that was started again plays nothing yet", autos() == n + 1 and la
 
 log(film("pq")); ready(FILM, "work", "auto", 4); wait()
 check("without an HDR film rule the log isn't read", last_args() == "--auto 4 photo" and not rec.every)
+os.remove(LOG)
+
+print("automatic: Safari")
+local SAFARI = "media-hdr\tctrl+alt+cmd+H\tx\tSafari (HDR video)\n"
+  .. "media-sdr\tctrl+alt+cmd+F\tx\tSafari (full screen video)\n"
+  .. "work\tctrl+alt+cmd+W\tx\teverything else\n"
+local TAB = app("Safari", { full = true, bundle = "com.apple.Safari" })
+local PAGE = app("Safari", { bundle = "com.apple.Safari" })
+-- tab(answer, first): SAFARI loaded with work on, Safari answering this, and
+-- the first check done.
+local function tab(answer, first)
+  local m = ready(first or TAB, "work", "auto", 4, SAFARI)
+  rec.osa = answer
+  wait()
+  return m
+end
+local JS_OFF = { false, nil, { OSAScriptErrorNumberKey = 8, OSAScriptErrorMessageKey =
+  "You must enable 'Allow JavaScript from Apple Events' in the Developer section of Safari Settings to use 'do JavaScript'." } }
+local NO_AUTOMATION = { false, nil, { OSAScriptErrorNumberKey = -1743, OSAScriptErrorMessageKey = "Not authorized to send Apple events to Safari." } }
+
+tab({ true, "hdr" })
+check("an HDR video switches to media-hdr", last_args() == "--auto 4 media-hdr")
+check("the page script is run in Safari's front tab", rec.osa_src ~= nil
+  and rec.osa_src:find('Application("Safari")', 1, true) ~= nil and rec.osa_src:find("currentTab", 1, true) ~= nil)
+check("the page script's backslashes survive the wrapper", rec.osa_src ~= nil and rec.osa_src:find("youtube\\\\.com", 1, true) ~= nil)
+tab({ true, "sdr" })
+check("an SDR video switches to media-sdr", last_args() == "--auto 4 media-sdr")
+tab({ true, "none" })
+check("a full-screen page without video stays in work", autos() == 0)
+rec.osa = { true, "unknown" }; look(); wait()
+check("then a video whose formats aren't loaded yet is SDR", last_args() == "--auto 4 media-sdr")
+tab({ true, "hdr" }, PAGE)
+check("Safari in a window isn't asked", rec.osa_src == nil and not rec.every)
+
+tab({ true, "hdr" }); settle(0, "media-hdr", "auto", 5)
+check("Safari is asked every 2 s", rec.every ~= nil and rec.every.sec == 2)
+look()
+check("the same answer: no check is due", not armed())
+rec.osa = { true, "unknown" }; look()
+check("unknown keeps hdr", not armed())
+rec.osa = { false, nil, { OSAScriptErrorMessageKey = "boom" } }; look()
+check("a failed call keeps hdr", not armed())
+rec.osa = { true, "sdr" }; look(); wait()
+check("the next video in SDR switches", last_args() == "--auto 5 media-sdr")
+settle(0, "media-sdr", "auto", 6)
+rec.osa = { true, "none" }; look(); wait()
+check("leaving the video goes back to work", last_args() == "--auto 6 work")
+
+tab({ true, "hdr" }); settle(0, "media-hdr", "auto", 5)
+go(PAGE); wait(); settle(0, "work", "auto", 6)
+check("Safari in a window stops the asking", not rec.every)
+rec.osa = { true, "unknown" }; go(TAB); wait()
+check("a new session forgets the last answer", last_args() == "--auto 6 media-sdr")
+
+tab(JS_OFF)
+check("a failure with no earlier answer counts as no video", autos() == 0)
+check("the alert names the Safari setting", alerted("Allow JavaScript from Apple Events"))
+look(); look()
+check("one alert per load", #rec.alerts == 1)
+tab(NO_AUTOMATION)
+check("a missing Automation permission is named", alerted("Automation"))
+tab({ false, nil, { OSAScriptErrorMessageKey = "something odd" } })
+check("another error shows its text", alerted("something odd"))
+
+log(film("pq"))
+M = ready(TAB, "work", "auto", 4, SAFARI); M.plex_log = LOG; rec.osa = { true, "sdr" }; wait()
+check("Plex's log doesn't count for Safari", last_args() == "--auto 4 media-sdr")
 os.remove(LOG)
 
 print("automatic: picked by hand")

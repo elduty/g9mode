@@ -203,13 +203,75 @@ local function read_film(pid)
   return film.hdr
 end
 
+-- The script run in Safari's front tab, every M.film_every seconds while Safari
+-- is full screen in front. It answers "none" when nothing full screen is or
+-- holds a video (an <iframe> counts: an embedded player's video can't be seen
+-- from the page), "hdr" when YouTube's format list has an HDR format (it lists
+-- them even while the screen is SDR), "unknown" when YouTube's player hasn't
+-- loaded that list yet, and "sdr" otherwise.
+M.safari_page = "(function(){var f=document.fullscreenElement||document.webkitFullscreenElement;"
+  .. "if(!f)return 'none';var t=f.tagName;"
+  .. "if(t!=='VIDEO'&&t!=='IFRAME'&&!f.querySelector('video'))return 'none';"
+  .. "if(!/(^|\\.)youtube\\.com$/.test(location.hostname))return 'sdr';"
+  .. "try{var p=document.getElementById('movie_player'),r=p&&p.getPlayerResponse&&p.getPlayerResponse(),"
+  .. "a=r&&r.streamingData&&r.streamingData.adaptiveFormats;if(!a||!a.length)return 'unknown';"
+  .. "for(var i=0;i<a.length;i++){var c=a[i].colorInfo&&a[i].colorInfo.transferCharacteristics||'';"
+  .. "if(/SMPTEST2084|ARIB_STD_B67/.test(c))return 'hdr';}return 'sdr';}catch(e){return 'unknown';}})()"
+
+-- safari_call(): the JXA that runs M.safari_page in Safari's front tab, with
+-- the page script as a string literal (backslashes first, then quotes).
+local function safari_call()
+  local page = M.safari_page:gsub("\\", "\\\\"):gsub('"', '\\"')
+  return 'var s = Application("Safari"); s.doJavaScript("' .. page .. '", { in: s.windows[0].currentTab() })'
+end
+
+-- safari_cause(text): what to tell about a failed call to Safari.
+function M.safari_cause(text)
+  if text:find("Allow JavaScript from Apple Events", 1, true) then
+    return "turn on Safari's Develop → Allow JavaScript from Apple Events (it lets apps allowed to control Safari run script in any tab)"
+  elseif text:find("-1743", 1, true) or text:find("Not authorized", 1, true) then
+    return "allow Hammerspoon to control Safari in System Settings → Privacy & Security → Automation"
+  end
+  return text
+end
+
+-- read_safari(): what full screen in Safari's front tab shows: "none", "sdr" or
+-- "hdr". A missed answer ("unknown", or a call that failed) keeps the last one
+-- of this full-screen session; with none yet, "unknown" is an SDR video and a
+-- failure says nothing, so "none". A failure is shown once per load.
+local function read_safari()
+  local page = auto.page
+  local ok, answer, raw = hs.osascript.javascript(safari_call())
+  if ok and (answer == "none" or answer == "sdr" or answer == "hdr") then
+    page.last = answer ~= "none" and answer or nil
+    return answer
+  elseif ok and answer == "unknown" then
+    return page.last or "sdr"
+  end
+  if not page.warned then
+    page.warned = true
+    local parts = {}
+    if type(raw) == "table" then
+      for _, v in pairs(raw) do
+        if type(v) == "string" or type(v) == "number" then table.insert(parts, tostring(v)) end
+      end
+      table.sort(parts)
+    end
+    local text = #parts > 0 and table.concat(parts, " ") or tostring(answer or "no answer")
+    hs.alert.show("g9-mode: can't read Safari: " .. M.safari_cause(text), 8)
+  end
+  return page.last or "none"
+end
+
 -- What is in front while the screen is locked. Not something to switch for.
 local LOCK_SCREEN = { ["com.apple.loginwindow"] = true, ["com.apple.ScreenSaver.Engine"] = true }
 
--- front(): the app in front as {name=, bundle=, full=, hdr=, pid=}, or nil if
--- there is none, the screen is locked, or it is on another screen than the G9. If
--- no screen has the G9's name, every screen counts. pid is only there for an app
--- in full screen with an HDR film rule; hdr says whether it plays one.
+-- front(): the app in front as {name=, bundle=, full=, hdr=, video=, reader=,
+-- pid=}, or nil if there is none, the screen is locked, or it is on another
+-- screen than the G9. If no screen has the G9's name, every screen counts.
+-- reader is "safari" for Safari in full screen with a video or HDR video rule,
+-- with video and hdr from its front tab; "plex" (with pid) for another app in
+-- full screen with an HDR video rule, with hdr from Plex's log.
 local function front()
   local app = hs.application.frontmostApplication()
   if not app or LOCK_SCREEN[app:bundleID() or ""] then return nil end
@@ -219,9 +281,19 @@ local function front()
   -- Some names, such as WhatsApp's, start with an invisible U+200E.
   local name = (app:name() or ""):gsub("\u{200E}", "")
   local full = win ~= nil and (win:isFullScreen() or (screen ~= nil and fills(win, screen)))
-  local found = { name = name, bundle = app:bundleID() or "", full = full, hdr = false }
-  if full and find_rule(auto.modes, found, false, true, false) then
-    found.pid = app:pid()
+  local found = { name = name, bundle = app:bundleID() or "", full = full, hdr = false, video = false }
+  local safari = found.bundle:lower() == "com.apple.safari"
+  local hdr_rule = full and find_rule(auto.modes, found, false, true, false)
+  if safari and full and (hdr_rule or find_rule(auto.modes, found, false, false, true)) then
+    found.reader = "safari"
+    local answer = read_safari()
+    found.video, found.hdr = answer ~= "none", answer == "hdr"
+    return found
+  end
+  -- The full-screen session in Safari is over.
+  auto.page.last = nil
+  if hdr_rule and not safari then
+    found.reader, found.pid = "plex", app:pid()
     found.hdr = read_film(found.pid)
   end
   return found
@@ -246,14 +318,28 @@ local function schedule(forced)
   end)
 end
 
--- watch_film(pid): read Plex's log from now on, and check when the film changes
--- to or from HDR; nil stops that.
-local function watch_film(pid)
+-- watch_reader(app): from now on, read Plex's log or ask Safari's front tab, as
+-- app.reader says, and check when the answer changes; nil stops that.
+local function watch_reader(app)
   if auto.reader then auto.reader:stop() end
-  auto.reader = pid and hs.timer.doEvery(M.film_every, function()
-    local was = auto.film.hdr
-    if read_film(pid) ~= was then schedule(false) end
-  end)
+  auto.reader = nil
+  if not app then return end
+  if app.reader == "plex" then
+    local pid = app.pid
+    auto.reader = hs.timer.doEvery(M.film_every, function()
+      local was = auto.film.hdr
+      if read_film(pid) ~= was then schedule(false) end
+    end)
+  elseif app.reader == "safari" then
+    local seen = app.hdr and "hdr" or app.video and "sdr" or "none"
+    auto.reader = hs.timer.doEvery(M.film_every, function()
+      local now = read_safari()
+      if now ~= seen then
+        seen = now
+        schedule(false)
+      end
+    end)
+  end
 end
 
 -- started(on_timeout): note that a switch runs. Returns a function for its end,
@@ -340,7 +426,7 @@ function check()
   end
   auto.waits = 0
   local app = front()
-  watch_film(app and app.pid)
+  watch_reader(app)
   if not app then return end
   local now = context(app)
   if now == auto.context and not auto.forced then return end
@@ -379,6 +465,7 @@ function M.start(modes)
   if not any then return end
   auto = { modes = modes, running = 0, pending = false, forced = false, failing = false, waits = 0 }
   auto.film = { hdr = false, pos = 0 }
+  auto.page = { warned = false }
   auto.display = (M.read(M.display_file) or ""):match("^[^\r\n]*")
   function auto.g9_there()
     for _, screen in ipairs(hs.screen.allScreens()) do
