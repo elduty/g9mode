@@ -968,7 +968,9 @@ switch_mode() {
                 h="$(hdr_state)" && [[ "$h" == off ]] && keep="$(reading hardwareBrightness)" || keep=""
             fi
         elif [[ -n "$auto" && -n "$ST_BRIGHT" ]]; then
-            MODE_BRIGHT[i]="$ST_BRIGHT"
+            # The remembered value is an SDR one: in HDR the config's counts.
+            local h
+            h="$(hdr_state "$i")" && [[ "$h" == off ]] && MODE_BRIGHT[i]="$ST_BRIGHT"
         fi
     fi
     apply_mode "$i"

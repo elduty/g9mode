@@ -642,6 +642,11 @@ setup; auto_modes; state "mode = work" "by = auto" "change = 4"; G9T_BRIGHT=0.22
 run --auto 4 photo
 state_is "nor when the HDR state can't be read" "mode = photo" "by = auto" "change = 5"
 
+setup; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 22"; G9T_HDR=on
+run --auto 5 work
+check "an automatic return while HDR is on doesn't restore the SDR value ($(cat "$LOG"))" \
+    bash -c '[[ $1 == *"-hardwareBrightness=35%"* && $1 == *"-vcp=0x10 -value=35"* && $1 != *"=22"* ]]' _ "$(cat "$LOG")"
+
 setup; auto_modes; state "mode = work" "by = hand" "change = 4"; G9T_BRIGHT=0.22
 run photo
 state_is "leaving the fallback by hand remembers it too" "mode = photo" "by = hand" "change = 5" "brightness = 22"
@@ -649,7 +654,7 @@ state_is "leaving the fallback by hand remembers it too" "mode = photo" "by = ha
 setup; config "[photo]" "apps = Lightroom" "[work]" "apps = everything else"
 state "mode = photo" "by = auto" "change = 5" "brightness = 22"
 run --auto 5 work
-expect_log "it is restored for a fallback without a brightness" "get -identifiers" "get -name=$D -hdr" "set -name=$D -hardwareBrightness=22%"
+expect_log "it is restored for a fallback without a brightness" "get -identifiers" "get -name=$D -hdr" "get -name=$D -hdr" "set -name=$D -hardwareBrightness=22%"
 
 setup; auto_modes; state "mode = photo" "by = auto" "change = 5" "brightness = 22"
 run work
