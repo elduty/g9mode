@@ -29,7 +29,7 @@ SPEC.loader.exec_module(P)
 
 def synthetic() -> bytearray:
     """A buffer with the stock bytes at every checked site and zeros elsewhere."""
-    buf = bytearray(P.C5_START + 0xD0000)
+    buf = bytearray(P.C5_START + 0xD1000)
 
     def put(va: int, data: bytes) -> None:
         buf[P.C5_START + va:P.C5_START + va + len(data)] = data
@@ -45,6 +45,7 @@ def synthetic() -> bytearray:
         put(P.SET_TABLE_VA + 4 * code, struct.pack(">I", target))
     for va, head in P.CALLEE_HEADS.items():
         put(va, head)
+    put(P.BLANK_VA, P.STOCK_BLANK_SITE)
     buf[P.DP_OFF - 3:P.DP_OFF + 1] = P.DP_STOCK_WORD
     return buf
 
@@ -119,6 +120,26 @@ class GetEncoding(unittest.TestCase):
         self.assertEqual(self.word(6), 0x9010205F)  # (delay) mov 0x5f,%o0: GetOsdValue(0x5f)
 
 
+class BlankEncoding(unittest.TestCase):
+    def test_encoder_matches_hand_checked_word(self):
+        self.assertEqual(P.blank_word(), P.EXPECTED_BLANK)
+        self.assertEqual(P.EXPECTED_BLANK, bytes.fromhex("9210212c"))
+
+    def test_the_timer_is_300_ms_in_the_same_register(self):
+        w = struct.unpack(">I", P.EXPECTED_BLANK)[0]
+        stock = struct.unpack(">I", P.STOCK_BLANK_SITE[-4:])[0]
+        self.assertEqual(w & 0x1FFF, 300)
+        self.assertEqual(stock & 0x1FFF, 2000)
+        self.assertEqual(w & ~0x1FFF, stock & ~0x1FFF)  # mov simm13, %o1: only the immediate differs
+
+    def test_the_site_is_the_delay_slot_of_the_timer_call(self):
+        # 0xd04a0 call backlight off, ..., 0xd04b0 mov 0x15,%o0, 0xd04b4 call 0xbbedc, 0xd04b8 the delay slot.
+        self.assertEqual(P.BLANK_VA + len(P.STOCK_BLANK_SITE) - 4, P.BLANK_TIMER_VA)
+        call = struct.unpack(">I", P.STOCK_BLANK_SITE[-8:-4])[0]
+        self.assertEqual(call >> 30, 1)
+        self.assertEqual((P.BLANK_TIMER_VA - 4 + 4 * (call & 0x3FFFFFFF)) & 0xFFFFFFFF, P.TIMER_START_VA)
+
+
 class Sites(unittest.TestCase):
     def test_ld_patch_lands_on_the_handler_and_nowhere_else(self):
         stock = bytes(synthetic())
@@ -150,6 +171,28 @@ class Sites(unittest.TestCase):
         stock = bytes(synthetic())
         self.assertEqual(len(P.diff_offsets(stock, P.apply_ld(P.apply_dp(stock)))), P.CHANGED_BYTES)
 
+    def test_short_blank_changes_two_bytes_of_the_timer_word(self):
+        stock = bytes(synthetic())
+        mod = P.apply_blank(stock)
+        t = P.C5_START + P.BLANK_TIMER_VA
+        self.assertEqual(mod[t:t + 4], P.EXPECTED_BLANK)
+        self.assertEqual(P.diff_offsets(stock, mod), {t + 2, t + 3})
+
+    def test_all_three_patches_change_66_bytes(self):
+        self.assertEqual(P.CHANGED_BYTES_BLANK, 66)
+        stock = bytes(synthetic())
+        mod = P.apply_blank(P.apply_ld(P.apply_dp(stock)))
+        self.assertEqual(len(P.diff_offsets(stock, mod)), P.CHANGED_BYTES_BLANK)
+
+    def test_blank_site_is_checked(self):
+        s = P.C5_START + P.BLANK_VA
+        for i in range(0, len(P.STOCK_BLANK_SITE), 4):
+            with self.subTest(word=hex(P.BLANK_VA + i)):
+                buf = synthetic()
+                buf[s + i + 3] ^= 0x01
+                with self.assertRaises(P.PatchError):
+                    P.apply_blank(bytes(buf))
+
     def test_every_ld_site_is_checked(self):
         for name, off in site_offsets():
             with self.subTest(site=name):
@@ -169,6 +212,8 @@ class Sites(unittest.TestCase):
             P.apply_ld(P.apply_ld(bytes(synthetic())))
         with self.assertRaises(P.PatchError):
             P.apply_dp(P.apply_dp(bytes(synthetic())))
+        with self.assertRaises(P.PatchError):
+            P.apply_blank(P.apply_blank(bytes(synthetic())))
 
 
 class Names(unittest.TestCase):
@@ -219,9 +264,11 @@ class RealImage(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = P.main(["--dp-repo", os.environ["G9_DP_REPO"], os.environ["G9_STOCK_IMG"], "--out", out])
             self.assertEqual(rc, 0)
-            ld = os.path.join(out, "M-A9549GGPA-0000.0[4585].img")
+            blank = os.path.join(out, P.image_name_for(P.DP_LD_BLANK_SUM16))
+            ld = os.path.join(out, "rollback_ld", "M-A9549GGPA-0000.0[4585].img")
             dp = os.path.join(out, "rollback_dp_only", "M-A9549GGPA-0000.0[4065].img")
-            for path, want in ((ld, "b210493a390b21a0b37948fd80b4ede427132d974e1190ada803cdd97ba72052"),
+            for path, want in ((blank, P.DP_LD_BLANK_SHA256),
+                               (ld, "b210493a390b21a0b37948fd80b4ede427132d974e1190ada803cdd97ba72052"),
                                (dp, "70b3e49b45a9c6f9cf300834d4abe50454a7baefaf653f1bb206266f7dd4cd53")):
                 with open(path, "rb") as f:
                     self.assertEqual(hashlib.sha256(f.read()).hexdigest(), want)

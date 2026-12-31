@@ -9,10 +9,12 @@ Builds a firmware image with two changes to the stock M-A9549GGPA-1015.0 image:
     makes, and
   * a GET handler for VCP 0xE7 in the words that body left unused, which answers a
     read with the current Local Dimming setting (0 to 3) the way the stock GET of
-    VCP 0xDC answers with its own setting. See firmware/README.md.
+    VCP 0xDC answers with its own setting, and
+  * a shorter blank when Local Dimming goes between Off and on: the stock firmware
+    keeps the backlight off for 2000 ms, this image for 300 ms. See firmware/README.md.
 
-It also writes the DisplayPort-only image (byte-identical to the one the upstream
-project publishes) as a rollback.
+It also writes two rollbacks: the same image with the stock 2000 ms blank, and the
+DisplayPort-only image (byte-identical to the one the upstream project publishes).
 
 The container parsing and the DP patch site come from the upstream patch_firmware.py
 in your own clone of https://github.com/zhubaohi/neo-g9-49-dp-ddcci, loaded by path.
@@ -40,7 +42,10 @@ STOCK_SUM16 = 0x4063
 # Outputs; the builder refuses to write anything that does not hash to these.
 DP_ONLY_SHA256 = "70b3e49b45a9c6f9cf300834d4abe50454a7baefaf653f1bb206266f7dd4cd53"
 DP_LD_SHA256 = "b210493a390b21a0b37948fd80b4ede427132d974e1190ada803cdd97ba72052"
+DP_LD_BLANK_SHA256 = "128af4c74de5e9b375d800fd2c9489419bab946b160c00e3311b92961f8aa956"
+DP_LD_BLANK_SUM16 = 0x44DB
 CHANGED_BYTES = 64  # 1 DP byte + 34 (SET body) + 27 (GET body) + 2 (GET slot)
+CHANGED_BYTES_BLANK = CHANGED_BYTES + 2  # the timer's immediate: 0x7d0 -> 0x12c
 
 # Leon2M (SPARC V8, big-endian) addresses are virtual addresses inside chunk 5;
 # file offset = chunk 5 payload start + VA.
@@ -81,6 +86,25 @@ CALLEE_HEADS = {
 }
 # SET table entries that must hold their stock targets.
 SET_SLOTS = {0xE7: E7_VA, 0x10: 0x00C76C, 0x00: UNSUPPORTED_VA}
+# The blank in the Local Dimming resolver (0xd00e4), when Local Dimming goes between
+# Off and on: the backlight goes off, a flag is set, timer 0x15 starts with 2000 ms,
+# and the resolver switches the backlight on again once that timer has expired
+# (0xd0554). The flag and timer 0x15 are used nowhere else. Only the timer's
+# length changes.
+#  d04a0 7fff44bd call 0xa1794          backlight off
+#  d04a4 292a00e2 sethi 0x2a00e2,%l4    (delay)
+#  d04a8 a2102001 mov 1,%l1
+#  d04ac e22d2343 stb %l1,[%l4+0x343]   blanked flag
+#  d04b0 90102015 mov 0x15,%o0          timer 0x15
+#  d04b4 7fffae8a call 0xbbedc          start the timer
+#  d04b8 921027d0 mov 0x7d0,%o1         (delay) 2000 ms -> 0x12c, 300 ms
+BLANK_VA = 0x0D04A0
+BLANK_TIMER_VA = 0x0D04B8
+TIMER_START_VA = 0x0BBEDC
+STOCK_BLANK_SITE = bytes.fromhex(
+    "7fff44bd" "292a00e2" "a2102001" "e22d2343" "90102015" "7fffae8a" "921027d0")
+BLANK_MS = 300
+EXPECTED_BLANK = bytes.fromhex("9210212c")  # mov 0x12c,%o1
 DP_STOCK_WORD = bytes.fromhex("a2102050")  # mov 0x50,%l1
 DP_NEW_BYTE = 0x52                         # mov 0x52,%l1: DP1 joins HDMI1 + HDMI2
 
@@ -180,14 +204,23 @@ def ld_handler_words() -> bytes:
     return b"".join(struct.pack(">I", w) for w in words)
 
 
+def blank_word() -> bytes:
+    """mov BLANK_MS,%o1: the timer length the resolver passes for the blank."""
+    return struct.pack(">I", movi(BLANK_MS, O1))
+
+
 def sum16(data: bytes) -> int:
     """Whole-file 16-bit byte sum, which the USB updater checks against the filename."""
     return sum(data) & 0xFFFF
 
 
-def image_name(data: bytes) -> str:
+def image_name_for(s16: int) -> str:
     """Filename the updater accepts: version 0000.0 and the sum16 in brackets."""
-    return f"M-A9549GGPA-0000.0[{sum16(data):04X}].img"
+    return f"M-A9549GGPA-0000.0[{s16:04X}].img"
+
+
+def image_name(data: bytes) -> str:
+    return image_name_for(sum16(data))
 
 
 def check_ld_sites(img: bytes, c5_start: int = C5_START) -> int:
@@ -238,6 +271,19 @@ def apply_ld(img: bytes, c5_start: int = C5_START) -> bytes:
     return bytes(out)
 
 
+def apply_blank(img: bytes, c5_start: int = C5_START) -> bytes:
+    """Shorten the Local Dimming Off<->on blank from 2000 ms to BLANK_MS; the site is checked first."""
+    site = c5_start + BLANK_VA
+    need(bytes(img[site:site + len(STOCK_BLANK_SITE)]) == STOCK_BLANK_SITE,
+         "Local Dimming blank: stock bytes not found")
+    word = blank_word()
+    need(word == EXPECTED_BLANK, "blank encoder disagrees with the hand-checked word")
+    out = bytearray(img)
+    t = c5_start + BLANK_TIMER_VA
+    out[t:t + 4] = word
+    return bytes(out)
+
+
 def diff_offsets(a: bytes, b: bytes) -> set[int]:
     return {i for i, (x, y) in enumerate(zip(a, b)) if x != y}
 
@@ -255,8 +301,8 @@ def load_dp_repo(path: str):
     return mod
 
 
-def build(stock: bytes, repo) -> tuple[bytes, bytes]:
-    """Return (DP+LD image, DP-only image) from the verified stock image."""
+def build(stock: bytes, repo) -> tuple[bytes, bytes, bytes]:
+    """Return (DP+LD+short blank image, DP+LD image, DP-only image) from the verified stock image."""
     need(hashlib.sha256(stock).hexdigest() == STOCK_SHA256,
          "not the stock M-A9549GGPA-1015.0 image (SHA-256 mismatch); this patch is for 1015.0 only")
     need(len(stock) == STOCK_SIZE and sum16(stock) == STOCK_SUM16, "stock size or sum16 mismatch")
@@ -282,7 +328,16 @@ def build(stock: bytes, repo) -> tuple[bytes, bytes]:
     need(len(changed) == CHANGED_BYTES, f"expected {CHANGED_BYTES} changed bytes, got {len(changed)}")
     need(all(c5["p_start"] <= i < c5["p_end"] for i in changed), "a change falls outside chunk 5")
     need(hashlib.sha256(mod).hexdigest() == DP_LD_SHA256, "DP+LD image does not match the verified build")
-    return mod, dp
+
+    blank = apply_blank(mod)
+    changed = diff_offsets(stock, blank)
+    need(len(changed) == CHANGED_BYTES_BLANK, f"expected {CHANGED_BYTES_BLANK} changed bytes, got {len(changed)}")
+    need(all(c5["p_start"] <= i < c5["p_end"] for i in changed), "a change falls outside chunk 5")
+    need(repo.verify_chunk_checksums(blank, repo.parse_nvtsc_chunks(blank), unpadded) is False,
+         "container checksums changed")
+    need(hashlib.sha256(blank).hexdigest() == DP_LD_BLANK_SHA256 and sum16(blank) == DP_LD_BLANK_SUM16,
+         "DP+LD+short blank image does not match the verified build")
+    return blank, mod, dp
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -297,24 +352,26 @@ def main(argv: list[str] | None = None) -> int:
     try:
         repo = load_dp_repo(args.dp_repo)
         stock = repo.load_input_image(args.stock)
-        mod, dp = build(stock, repo)
+        blank, mod, dp = build(stock, repo)
     except (PatchError, ValueError, OSError) as e:
         print(f"patch_ld: {e}", file=sys.stderr)
         return 1
 
-    rollback = os.path.join(args.out, "rollback_dp_only")
-    os.makedirs(rollback, exist_ok=True)
-    ld_path = os.path.join(args.out, image_name(mod))
-    dp_path = os.path.join(rollback, image_name(dp))
-    for path, data in ((ld_path, mod), (dp_path, dp)):
+    blank_path = os.path.join(args.out, image_name(blank))
+    ld_path = os.path.join(args.out, "rollback_ld", image_name(mod))
+    dp_path = os.path.join(args.out, "rollback_dp_only", image_name(dp))
+    for path, data in ((blank_path, blank), (ld_path, mod), (dp_path, dp)):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(data)
 
-    print(f"DP + Local Dimming : {ld_path}\n  sum16 0x{sum16(mod):04X}  sha256 {hashlib.sha256(mod).hexdigest()}")
-    print(f"DP only (rollback) : {dp_path}\n  sum16 0x{sum16(dp):04X}  sha256 {hashlib.sha256(dp).hexdigest()}")
-    print(f"changed bytes vs stock: {CHANGED_BYTES}")
-    for i in sorted(diff_offsets(stock, mod)):
-        print(f"  file 0x{i:06x}  {stock[i]:02x} -> {mod[i]:02x}")
+    for label, path, data in (("DP + Local Dimming + 300 ms blank", blank_path, blank),
+                              ("DP + Local Dimming, 2000 ms blank (rollback)", ld_path, mod),
+                              ("DP only (rollback)", dp_path, dp)):
+        print(f"{label}: {path}\n  sum16 0x{sum16(data):04X}  sha256 {hashlib.sha256(data).hexdigest()}")
+    print(f"changed bytes vs stock: {CHANGED_BYTES_BLANK}")
+    for i in sorted(diff_offsets(stock, blank)):
+        print(f"  file 0x{i:06x}  {stock[i]:02x} -> {blank[i]:02x}")
     return 0
 
 

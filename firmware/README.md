@@ -11,6 +11,8 @@ A builder for a patched firmware image for the **49" Samsung Odyssey Neo G9 (G95
 
 The write makes the same firmware call as the OSD menu, so the monitor behaves as if you had picked the setting there. Other values are ignored, like any VCP code the monitor does not support. A read of 0xE7 returns the current setting, 0 to 3, whether it was set over DDC or in the OSD, with a maximum of 3.
 
+It also shortens the blackout when Local Dimming goes between Off and on, from 2 seconds to 0.3 (see [A shorter blank](#a-shorter-blank-when-local-dimming-goes-on-or-off)).
+
 The image also carries the DisplayPort DDC/CI patch from [zhubaohi/neo-g9-49-dp-ddcci](https://github.com/zhubaohi/neo-g9-49-dp-ddcci), so DDC works over DisplayPort as well as HDMI.
 
 No Samsung firmware is distributed here. You download the stock image from Samsung and build the patched one yourself. The builder refuses any input that is not the exact stock 1015.0 image, and refuses to write any output that does not hash to the images described below.
@@ -62,21 +64,37 @@ c19c  9010205f  mov   0x5f, %o0          ! (delay) OSD item: Local Dimming
 
 The rest of the old handler stays in place, unreachable. The new SET body was also run in an emulator with `SetOsdValue` stubbed: SL 0 to 3 calls it with `(0x5F, SL, 1)` and continues to the success path; other SL or SH values go to the unsupported path without calling anything. The readback was run in an emulator from the GET jump table through the real `GetOsdValue` to the reply path: for each stored setting 0 to 3 it reports "supported", maximum 3 and that value, while stock firmware reports 0xE7 as unsupported and GET `0xDC` is unchanged.
 
+### A shorter blank when Local Dimming goes on or off
+
+Stock firmware blacks the screen out for 2 seconds whenever Local Dimming changes between Off and any other setting (Low ↔ High doesn't). The Local Dimming resolver (`0xD00E4`) switches the backlight off (`call 0xA1794` at `0xD04A0`), sets a flag (`0xA8038B43`), starts timer `0x15` with 2000 ms, and writes the new settings at once. Each later run of the resolver checks the timer (`0xD0554`), and once it has expired switches the backlight on (`0xA1620`) and clears the flag. The flag and timer `0x15` are used nowhere else in the image.
+
+The patch changes only the timer's length, the delay-slot instruction of the timer call:
+
+```text
+d04b4  7fffae8a  call  0xbbedc           ! start timer 0x15
+d04b8  921027d0  mov   0x7d0, %o1        ! stock: 2000 ms
+d04b8  9210212c  mov   0x12c, %o1        ! patched: 300 ms
+```
+
+The backlight still goes off in the same way, for 300 ms instead of 2000. In the emulator, Off → High and High → Off still switch the backlight off and start timer `0x15`, now with 300; Low → High and High → High still don't blank. Not removing the blank altogether (the branch at `0xD0468`) is deliberate: the dimming coprocessor's settle time after Off ↔ on has not been measured, and the blank may be hiding it.
+
 ### What changes in the file
 
-64 bytes, all inside chunk 5:
+66 bytes, all inside chunk 5:
 
 - 1 byte at file `0x0CC48F`, `0x50` to `0x52`: the upstream DP patch.
 - 34 bytes in file `0x0370B8`..`0x0370E3`: the new SET handler (11 words; some bytes happen to be unchanged).
 - 27 bytes in file `0x0370E4`..`0x0370FF`: the GET handler (7 words).
 - 2 bytes at file `0x03685E`..`0x03685F`: GET slot `0xE7`, `0x0000CA04` to `0x0000C184`.
+- 2 bytes at file `0x0FB41A`..`0x0FB41B`, `0x27D0` to `0x212C`: the blank's timer, 2000 to 300 ms.
 
-On 1015.0 the container uses sentinel checksums for chunks 5 to 8, so no header changes. The only integrity check is the updater's whole-file 16-bit byte sum, which goes in the filename. The builder checks the stock bytes at every site it reads or writes (the handler, the words on either side, the jump-table slots, the GET tail it branches into, the first word of each function it branches to) and stops on any mismatch.
+On 1015.0 the container uses sentinel checksums for chunks 5 to 8, so no header changes. The only integrity check is the updater's whole-file 16-bit byte sum, which goes in the filename. The builder checks the stock bytes at every site it reads or writes (the handler, the words on either side, the jump-table slots, the GET tail it branches into, the first word of each function it branches to, the seven words of the blank) and stops on any mismatch.
 
 | File | sum16 | SHA-256 |
 | --- | --- | --- |
 | stock `M-A9549GGPA-1015.0` | `4063` | `afbfdde1a39b894ec2f0807a204518e474a67aa4e8a3be326dd6416d066787e1` |
-| DP + Local Dimming `M-A9549GGPA-0000.0[4585].img` | `4585` | `b210493a390b21a0b37948fd80b4ede427132d974e1190ada803cdd97ba72052` |
+| DP + Local Dimming + 300 ms blank `M-A9549GGPA-0000.0[44DB].img` | `44DB` | `128af4c74de5e9b375d800fd2c9489419bab946b160c00e3311b92961f8aa956` |
+| DP + Local Dimming, stock blank (rollback) `M-A9549GGPA-0000.0[4585].img` | `4585` | `b210493a390b21a0b37948fd80b4ede427132d974e1190ada803cdd97ba72052` |
 | DP only (rollback) `M-A9549GGPA-0000.0[4065].img` | `4065` | `70b3e49b45a9c6f9cf300834d4abe50454a7baefaf653f1bb206266f7dd4cd53` |
 
 The DP-only image is byte-identical to the one the upstream project publishes for 1015.0.
@@ -97,7 +115,8 @@ python3 -I firmware/patch_ld.py --dp-repo path/to/neo-g9-49-dp-ddcci path/to/M-A
 
 It accepts the zip or the `.img` inside it, and writes:
 
-- `build/M-A9549GGPA-0000.0[4585].img`: DP + Local Dimming
+- `build/M-A9549GGPA-0000.0[44DB].img`: DP + Local Dimming + 300 ms blank
+- `build/rollback_ld/M-A9549GGPA-0000.0[4585].img`: DP + Local Dimming with the stock 2 s blank, the image earlier versions of this builder wrote
 - `build/rollback_dp_only/M-A9549GGPA-0000.0[4065].img`: DP only
 
 `--out DIR` changes the output directory. Check the SHA-256 against the table above before flashing.
@@ -107,7 +126,7 @@ It accepts the zip or the `.img` inside it, and writes:
 The same way as the upstream DP patch (see its README for the details and the recovery notes):
 
 1. Quick-format a USB stick as FAT32 (MBR).
-2. Copy only `M-A9549GGPA-0000.0[4585].img` to its root. Keep the name exactly: version `0000.0` makes the updater accept it whatever is installed, and `[4585]` is the checksum it verifies before it writes anything.
+2. Copy only `M-A9549GGPA-0000.0[44DB].img` to its root. Keep the name exactly: version `0000.0` makes the updater accept it whatever is installed, and `[44DB]` is the checksum it verifies before it writes anything.
 3. Plug it into the monitor's service USB port, then OSD → **Support** → **Software Update**.
 4. Do not cut power or pull the stick until the monitor restarts by itself.
 
@@ -121,10 +140,11 @@ betterdisplaycli set -name="<your display>" -ddc -vcp=0xE7 -value=3   # High
 betterdisplaycli get -name="<your display>" -ddc -vcp=0xE7             # 3
 ```
 
-Open the OSD after each write: its Local Dimming setting should show the value you sent. Change it in the OSD and read again: the read should follow. Then use `local_dimming = off|auto|low|high` in your `g9-mode` modes.
+Open the OSD after each write: its Local Dimming setting should show the value you sent. Going from 0 to 3 or back blacks the screen out for about 0.3 s instead of 2; from 2 to 3 it doesn't blank at all. Change it in the OSD and read again: the read should follow. Then use `local_dimming = off|auto|low|high` in your `g9-mode` modes.
 
 ## Roll back
 
+- To keep Local Dimming over DDC but go back to the stock 2 s blank, flash `rollback_ld/M-A9549GGPA-0000.0[4585].img` the same way.
 - To keep DP DDC but drop the Local Dimming change, flash `rollback_dp_only/M-A9549GGPA-0000.0[4065].img` the same way.
 - To return to stock, use the upstream project's stock rollback image (its `patch_firmware.py` writes one), or a later Samsung release.
 
