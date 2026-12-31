@@ -1,6 +1,6 @@
 # Full-screen video modes in Safari: design
 
-G9MODE-26. Approved 2026-12-31.
+G9MODE-26. Approved 2026-12-31; Raven's review of PR #29 folded in (unknown answers, embedded players, the two Safari permissions, what the setting exposes).
 
 ## Intent
 
@@ -38,11 +38,13 @@ Evidence for A: a probe on the maintainer's Mac on 2026-12-31, with macOS HDR of
 ## Decided
 
 - Modes renamed in the README example, modes table and memory: `film` → `media-sdr`, `hdr` → `media-hdr`. Hotkeys F and H stay. The lower-case mode-name rule stays.
-- New rule marker `(full screen video)`: the app is full screen in front **and** (for Safari) the tab's full-screen element contains a `<video>`. Paused counts, as with Plex.
+- New rule marker `(full screen video)`, Safari only (a config error for any other app, as `(HDR film)` is for anything but Plex): Safari is full screen in front **and** the tab's full-screen element is a `<video>`, an `<iframe>` (an embedded player, whose video the page can't see), or contains a `<video>`. Paused counts, as with Plex.
 - `(HDR film)` is renamed `(HDR video)`; `(HDR film)` keeps working as an alias. It covers Plex (log, as now) and Safari (page check).
-- Safari HDR check: on a YouTube page, HDR when any entry of `movie_player.getPlayerResponse().streamingData.adaptiveFormats` has `colorInfo.transferCharacteristics` of `SMPTEST2084` or `ARIB_STD_B67` (HLG). Anything else is SDR.
+- Safari check, one answer per poll: `none` (no full-screen video), `sdr`, `hdr` or `unknown`. On a YouTube page, `hdr` when any entry of `movie_player.getPlayerResponse().streamingData.adaptiveFormats` has `colorInfo.transferCharacteristics` of `SMPTEST2084` or `ARIB_STD_B67` (HLG), `sdr` when the list has entries and none is HDR, and `unknown` when the player or its list isn't there yet (autoplay loading the next video). Other sites give `sdr`.
+- `unknown`, or a Safari call that fails, keeps the last answer for this full-screen session, so one missed poll never switches `media-hdr` → `media-sdr` and back (two blackouts). With no answer yet in the session it counts as a full-screen SDR video. The session ends when Safari leaves full screen or the front.
 - Polling: every 2 seconds, only while Safari is full screen in front, same as Plex. Autoplay to the next video is re-decided by the next poll.
-- If Safari doesn't answer (Apple Events JavaScript off, or an error), the video counts as SDR and one alert names the Safari setting (Develop → Allow JavaScript from Apple Events). `g9-mode setup` checks the setting.
+- A failing Safari call shows one alert per Hammerspoon load, naming the cause from the error: Safari's "Allow JavaScript from Apple Events" (Develop menu) is off, or macOS Automation permission for Hammerspoon to control Safari is missing (System Settings → Privacy & Security → Automation), or else the error text. `g9-mode setup`, when the config has a Safari rule, checks the same and says which one is missing.
+- The README and the setup message say what the Safari setting exposes: any app allowed to control Safari can then run script in any tab, logged-in sites included; it is needed only for the Safari rules.
 - Maintainer's config:
 
   ```ini
@@ -56,5 +58,4 @@ Evidence for A: a probe on the maintainer's Mac on 2026-12-31, with macOS HDR of
 ## Left to the builder
 
 - How setup tells whether Apple Events JavaScript is on (a trivial `do JavaScript` on a tab, or Safari's defaults key).
-- Whether `(full screen video)` also accepts non-Safari apps (meaning plain full screen there) or is Safari-only with a config error elsewhere.
 - Open, to check on the Mac after the build: whether YouTube moves to its HDR stream by itself once HDR turns on, or needs a reload.
