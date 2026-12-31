@@ -853,7 +853,10 @@ apply_mode() {
     [[ -n "${MODE_HDR[i]}" ]] && args+=("-hdr=${MODE_HDR[i]}")
     [[ -n "${MODE_REFRESH[i]}" ]] && args+=("-refreshRate=${MODE_REFRESH[i]}Hz")
     if (( ${#args[@]} )); then
-        bd set "${args[@]}" || die "[$name]: BetterDisplay could not set ${args[*]} (is it running with CLI access on?)"
+        local ld_note=""
+        [[ -n "${MODE_LD[i]}" && -z "$ld_hand" ]] \
+            && ld_note="; Local Dimming is already $(ld_label "${MODE_LD[i]}"), g9-mode restore puts the last mode back"
+        bd set "${args[@]}" || die "[$name]: BetterDisplay could not set ${args[*]} (is it running with CLI access on?)$ld_note"
     fi
     [[ -n "${MODE_HDR[i]}" ]] && sleep "$SETTLE"
     if [[ -n "$icc" ]]; then
