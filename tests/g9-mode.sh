@@ -464,10 +464,18 @@ expect_log "a failed HDR/refresh step stops before the profile; Local Dimming we
     "set -name=$D -ddc -vcp=0xE7 -value=0" \
     "set -name=$D -hdr=off -refreshRate=120Hz"
 check "when the Local Dimming write failed too, it isn't claimed as set ($OUT)" lacks "$OUT" "already"
+setup Darwin 3 0 0; profile G9-Photo.icc; state "mode = work" "by = auto" "change = 4"
+run photo
+check "a failed HDR/refresh step says Local Dimming was already set, and that restore puts the last mode back ($OUT)" \
+    bash -c '[[ $1 -ne 0 && $2 == *"Local Dimming is already Off"*"g9-mode restore puts work back"* ]]' _ "$RC" "$OUT"
 setup Darwin 3 0 0; profile G9-Photo.icc
 run photo
-check "a failed HDR/refresh step says Local Dimming was already set, and how to undo it ($OUT)" \
-    bash -c '[[ $1 -ne 0 && $2 == *"Local Dimming is already Off"*"g9-mode restore"* ]]' _ "$RC" "$OUT"
+check "with no last mode recorded, it points to the OSD instead ($OUT)" \
+    bash -c '[[ $1 == *"Local Dimming is already Off"*"OSD"* && $1 != *restore* ]]' _ "$OUT"
+setup Darwin 3 0 0; config "[a]" "brightness = 1" "[p]" "hdr = off" "local_dimming = high"; state "mode = a" "by = hand" "change = 4"
+run p
+check "when the last mode doesn't set Local Dimming, it points to the OSD too ($OUT)" \
+    bash -c '[[ $1 == *"Local Dimming is already High"*"OSD"* && $1 != *restore* ]]' _ "$OUT"
 
 setup; profile G9-Photo.icc; rm "$XDG_CONFIG_HOME/g9-mode/display"
 run photo

@@ -853,9 +853,17 @@ apply_mode() {
     [[ -n "${MODE_HDR[i]}" ]] && args+=("-hdr=${MODE_HDR[i]}")
     [[ -n "${MODE_REFRESH[i]}" ]] && args+=("-refreshRate=${MODE_REFRESH[i]}Hz")
     if (( ${#args[@]} )); then
-        local ld_note=""
-        [[ -n "${MODE_LD[i]}" && -z "$ld_hand" ]] \
-            && ld_note="; Local Dimming is already $(ld_label "${MODE_LD[i]}"), g9-mode restore puts the last mode back"
+        # Local Dimming went first: say so, and how to put it back. restore
+        # re-applies the recorded mode, which only helps if that one sets it.
+        local ld_note="" last=""
+        if [[ -n "${MODE_LD[i]}" && -z "$ld_hand" ]]; then
+            ld_note="; Local Dimming is already $(ld_label "${MODE_LD[i]}")"
+            if [[ -n "${ST_MODE:-}" ]] && last="$(mode_index "$ST_MODE")" && [[ -n "${MODE_LD[last]}" ]]; then
+                ld_note+=", g9-mode restore puts $ST_MODE back"
+            else
+                ld_note+=", set it back in the OSD if needed"
+            fi
+        fi
         bd set "${args[@]}" || die "[$name]: BetterDisplay could not set ${args[*]} (is it running with CLI access on?)$ld_note"
     fi
     [[ -n "${MODE_HDR[i]}" ]] && sleep "$SETTLE"
