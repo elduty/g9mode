@@ -151,6 +151,7 @@ rec.osa = { true, "sdr" }  -> check("an SDR video switches to media-sdr", ... "m
 rec.osa = { true, "none" } -> check("a full-screen page without video stays in work", autos() == 0)
 go(PAGE) -> check("Safari in a window isn't asked", rec.osa_src == nil and not rec.every)
 check("the page script is run in Safari's front tab", rec.osa_src:find('Application("Safari")', 1, true) and rec.osa_src:find("currentTab", 1, true))
+check("the page script's backslashes survive the wrapper", rec.osa_src:find("youtube\\\\.com", 1, true))
 -- media-hdr on, polling:
 check("Safari is asked every 2 s", rec.every and rec.every.sec == 2)
 rec.osa = { true, "unknown" }; look(); -> check("unknown keeps hdr", not armed())
@@ -183,7 +184,7 @@ One line, single quotes only inside, so it can be embedded in a double-quoted JX
 (function(){var f=document.fullscreenElement||document.webkitFullscreenElement;if(!f)return 'none';var t=f.tagName;if(t!=='VIDEO'&&t!=='IFRAME'&&!f.querySelector('video'))return 'none';if(!/(^|\.)youtube\.com$/.test(location.hostname))return 'sdr';try{var p=document.getElementById('movie_player'),r=p&&p.getPlayerResponse&&p.getPlayerResponse(),a=r&&r.streamingData&&r.streamingData.adaptiveFormats;if(!a||!a.length)return 'unknown';for(var i=0;i<a.length;i++){var c=a[i].colorInfo&&a[i].colorInfo.transferCharacteristics||'';if(/SMPTEST2084|ARIB_STD_B67/.test(c))return 'hdr';}return 'sdr';}catch(e){return 'unknown';}})()
 ```
 
-The JXA wrapper: `var s = Application("Safari"); s.doJavaScript("<page>", { in: s.windows[0].currentTab() })`.
+The JXA wrapper: `var s = Application("Safari"); s.doJavaScript("<page>", { in: s.windows[0].currentTab() })`, where `<page>` is `M.safari_page` escaped as a JavaScript string literal: every `\` doubled first, then every `"` as `\"`. Without that, JXA turns `\.` into `.` and the hostname check also matches hosts like `notyoutube.com`.
 
 - [ ] **Step 4: Implement `M.safari_cause`, `read_safari`, and the `front`/polling changes**
 
@@ -239,7 +240,7 @@ Only when some `MODE_APPS` entry matches `safari (` or `com.apple.safari (` (low
 osascript -l JavaScript -e 'var s = Application("Safari"); if (!s.running()) "notrunning"; else if (!s.windows.length) "nowindow"; else { s.doJavaScript("1", { in: s.windows[0].currentTab() }); "ok" }'
 ```
 
-`ok` → `say ok: "Safari runs g9-mode's page script"`. Stderr with `Allow JavaScript from Apple Events` → `say todo: "turn on Safari's Develop → Allow JavaScript from Apple Events for the Safari rules; it lets any app allowed to control Safari run script in any tab, logged-in sites included"`. `-1743`/`Not authorized` → `say todo: "allow Terminal and Hammerspoon to control Safari (System Settings → Privacy & Security → Automation)"`. `notrunning`/`nowindow` → `say todo: "open a Safari window and run setup again to check that Safari runs g9-mode's page script"`. Anything else → `say todo:` with the error text.
+`ok` → `say ok: "Safari runs g9-mode's page script from this terminal; Hammerspoon's own Automation permission is checked on its first Safari poll, which names it in an alert if missing"`: setup runs `osascript` as the terminal, so it can't test Hammerspoon's permission. Stderr with `Allow JavaScript from Apple Events` → `say todo: "turn on Safari's Develop → Allow JavaScript from Apple Events for the Safari rules; it lets any app allowed to control Safari run script in any tab, logged-in sites included"`. `-1743`/`Not authorized` → `say todo: "allow Terminal and Hammerspoon to control Safari (System Settings → Privacy & Security → Automation)"`. `notrunning`/`nowindow` → `say todo: "open a Safari window and run setup again to check that Safari runs g9-mode's page script"`. Anything else → `say todo:` with the error text.
 
 - [ ] **Step 4: Run setup tests and shellcheck**
 
@@ -256,7 +257,7 @@ git commit -m "G9MODE-26: setup: check that Safari runs the page script"
 ### Task 5: Docs and memory
 
 **Files:**
-- Modify: `README.md` (intro table, example config, the film paragraph, Automatic switching, the `setup` bullet), `.claude/memory/modes-the-maintainer-wants.md`
+- Modify: `README.md` (intro table, example config, the film paragraph, Automatic switching, the `setup` bullet), `.claude/memory/modes-the-maintainer-wants.md`, `.claude/memory/MEMORY.md` (its index line for the modes note)
 
 - [ ] **Step 1: README**
 
@@ -264,7 +265,7 @@ git commit -m "G9MODE-26: setup: check that Safari runs the page script"
 - Automatic switching: `(full screen video)` (Safari only; counts when the full-screen part of the page is or holds a video, an embedded player included); `(HDR video)` (Plex from its log, Safari from YouTube's format list; other sites count as SDR); `(HDR film)` still accepted. A Safari bullet: polled every 2 s only while Safari is full screen in front; a missed answer keeps the last one; it needs Develop → Allow JavaScript from Apple Events and Automation permission for Hammerspoon, with what that setting exposes (any app allowed to control Safari can run script in any tab, logged-in sites included; needed only for the Safari rules); YouTube can change its page in any update, and HDR videos would then count as SDR.
 - The paragraph about SDR films and the HDR one: `film`/`hdr` → `media-sdr`/`media-hdr`.
 
-- [ ] **Step 2: Memory** — the modes note: four modes are work, photo, media-sdr, media-hdr (renamed 2026-12-31, G9MODE-26); full-screen SDR video (Plex and Safari) uses media-sdr.
+- [ ] **Step 2: Memory** — the index line in `MEMORY.md` says "SDR video uses media-sdr" instead of "SDR films use film"; the modes note: four modes are work, photo, media-sdr, media-hdr (renamed 2026-12-31, G9MODE-26); full-screen SDR video (Plex and Safari) uses media-sdr.
 
 - [ ] **Step 3: Check nothing still names the old modes**
 
@@ -274,7 +275,7 @@ Expected: only the `(HDR film)` alias sentence and the Plex log details ("HDR fi
 - [ ] **Step 4: Commit**
 
 ```bash
-git add README.md .claude/memory/modes-the-maintainer-wants.md
+git add README.md .claude/memory/modes-the-maintainer-wants.md .claude/memory/MEMORY.md
 git commit -m "G9MODE-26: README and memory: media-sdr and media-hdr, Safari rules"
 ```
 
