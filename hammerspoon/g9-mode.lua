@@ -244,9 +244,11 @@ local schedule
 -- answer ("unknown", or a call that failed) keeps the last one of this
 -- full-screen session; with none yet, "unknown" is an SDR video and a failure
 -- says nothing, so "none". A failure is shown once per load. When what Safari
--- shows changes, a check is due.
+-- shows changes, or on the session's first answer, a check is due.
 local function take_safari(ok, answer, text)
   local page, now = auto.page, nil
+  local first = not page.answered
+  page.answered = true
   if ok and (answer == "none" or answer == "sdr" or answer == "hdr") then
     page.last = answer ~= "none" and answer or nil
     now = answer
@@ -260,10 +262,17 @@ local function take_safari(ok, answer, text)
     end
     now = page.last or "none"
   end
-  if now ~= (page.answer or "none") then
+  if first or now ~= (page.answer or "none") then
     page.answer = now
     schedule(false)
   end
+end
+
+-- end_safari(): the full-screen session in Safari is over; answers to calls
+-- made during it no longer count.
+local function end_safari()
+  local page = auto.page
+  page.answer, page.last, page.answered, page.session = nil, nil, false, page.session + 1
 end
 
 -- ask_safari(): ask Safari's front tab in the background, so a busy Safari
@@ -289,8 +298,9 @@ local function ask_safari()
   page.task = task
   timer = hs.timer.doAfter(M.safari_timeout, function()
     timer = nil
-    done()
+    local counts = done()
     task:terminate()
+    if counts then take_safari(false, nil, "Safari didn't answer in " .. M.safari_timeout .. " s") end
   end)
   if not task:start() and done() then take_safari(false, nil, "could not start " .. M.osascript) end
 end
@@ -306,10 +316,16 @@ local LOCK_SCREEN = { ["com.apple.loginwindow"] = true, ["com.apple.ScreenSaver.
 -- full screen with an HDR video rule, with hdr from Plex's log.
 local function front()
   local app = hs.application.frontmostApplication()
-  if not app or LOCK_SCREEN[app:bundleID() or ""] then return nil end
+  if not app or LOCK_SCREEN[app:bundleID() or ""] then
+    end_safari()
+    return nil
+  end
   local win = app:focusedWindow()
   local screen = win and win:screen() or hs.screen.mainScreen()
-  if auto.g9_there() and not (screen and screen:name() == auto.display) then return nil end
+  if auto.g9_there() and not (screen and screen:name() == auto.display) then
+    end_safari()
+    return nil
+  end
   -- Some names, such as WhatsApp's, start with an invisible U+200E.
   local name = (app:name() or ""):gsub("\u{200E}", "")
   local full = win ~= nil and (win:isFullScreen() or (screen ~= nil and fills(win, screen)))
@@ -320,12 +336,12 @@ local function front()
     found.reader = "safari"
     local answer = auto.page.answer or "none"
     found.video, found.hdr = answer ~= "none", answer == "hdr"
+    -- Until Safari first answers, nothing is known: no switch yet.
+    found.waiting = not auto.page.answered
     ask_safari()
     return found
   end
-  -- The full-screen session in Safari is over.
-  local page = auto.page
-  page.answer, page.last, page.session = nil, nil, page.session + 1
+  end_safari()
   if hdr_rule and not safari then
     found.reader, found.pid = "plex", app:pid()
     found.hdr = read_film(found.pid)
@@ -454,7 +470,7 @@ function check()
   auto.waits = 0
   local app = front()
   watch_reader(app)
-  if not app then return end
+  if not app or app.waiting then return end
   local now = context(app)
   if now == auto.context and not auto.forced then return end
   auto.context, auto.forced = now, false
@@ -492,7 +508,7 @@ function M.start(modes)
   if not any then return end
   auto = { modes = modes, running = 0, pending = false, forced = false, failing = false, waits = 0 }
   auto.film = { hdr = false, pos = 0 }
-  auto.page = { warned = false, session = 0 }
+  auto.page = { warned = false, answered = false, session = 0 }
   auto.display = (M.read(M.display_file) or ""):match("^[^\r\n]*")
   function auto.g9_there()
     for _, screen in ipairs(hs.screen.allScreens()) do
