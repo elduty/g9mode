@@ -351,6 +351,23 @@ expect_log "a film mode at 24 Hz with Local Dimming Auto" \
     "set -name=$D -ddc -vcp=0xE7 -value=1" \
     "set -name=$D -hdr=on -refreshRate=24Hz" "get -identifiers"
 
+setup; config "[hb]" "hdr = on" "brightness = 100" "local_dimming = high"
+run hb
+check "an HDR mode with a brightness exits 0 (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+expect_log "an HDR mode sets its brightness through BetterDisplay and over DDC, which reaches the monitor in HDR" \
+    "set -name=$D -ddc -vcp=0xE7 -value=3" \
+    "set -name=$D -hdr=on" \
+    "set -name=$D -hardwareBrightness=100%" \
+    "set -name=$D -ddc -vcp=0x10 -value=100" "get -identifiers"
+setup Darwin 0 4; config "[hb]" "hdr = on" "brightness = 100"
+run hb
+check "a failed HDR brightness is reported by hand once ($OUT)" bash -c '[[ $1 == *"set Brightness 100 by hand"* && $1 != *Brightness\ 100,* ]]' _ "$OUT"
+setup; config "[sb]" "hdr = off" "brightness = 30"
+run sb
+expect_log "an SDR mode sets its brightness through BetterDisplay only" \
+    "set -name=$D -hdr=off" \
+    "set -name=$D -hardwareBrightness=30%" "get -identifiers"
+
 setup; config "[low]" "local_dimming = low"
 run low
 expect_log "low maps to 2" "set -name=$D -ddc -vcp=0xE7 -value=2" "get -identifiers"
@@ -432,6 +449,10 @@ check "status converts BetterDisplay fractions to 0-100 ($OUT)" has "$OUT" "Brig
 check "status shows contrast ($OUT)" has "$OUT" "Contrast: 50"
 check "status shows the RGB gains ($OUT)" has "$OUT" "RGB: 42/46/50"
 check "status shows the black levels ($OUT)" has "$OUT" "Black level: 50/50/50"
+setup
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in *-hdr) echo on;; *-vcp=0x10*) echo 80;; *Brightness*) echo 1.0;; *Contrast*) echo 0.5;; *Gain*) echo 0.5;; *BlackLevel*) echo 0.5;; *) echo x;; esac\n' "$LOG" > "$BIN/betterdisplaycli"
+run status
+check "status in HDR shows the monitor's own brightness, read over DDC ($OUT)" has "$OUT" "Brightness: 80"
 
 echo "failures"
 setup Darwin 0 4; profile G9-Photo.icc
@@ -667,7 +688,7 @@ check "a switch stopped during a hanging call releases the lock" lock_gone
 echo "check"
 # monitor <name=value...>: what BetterDisplay reads; the rest matches [photo].
 monitor() {
-    local hdr=off rate=120Hz profile="file://$PROF/G9%20Photo.icc" bright=0.24 contrast=0.5 red=0.43 green=0.46 blue=0.5 black=0.5
+    local hdr=off rate=120Hz profile="file://$PROF/G9%20Photo.icc" bright=0.24 contrast=0.5 red=0.43 green=0.46 blue=0.5 black=0.5 raw=100
     local "$@"
     cat > "$BIN/betterdisplaycli" <<STUB
 #!/bin/sh
@@ -678,6 +699,7 @@ case "\$*" in
     "get "*-refreshRate) echo $rate ;;
     "get "*-colorProfileURL) echo "$profile" ;;
     "get "*-hardwareBrightness) [ "$bright" = fail ] && exit 4; echo $bright ;;
+    "get "*-vcp=0x10) [ "$raw" = fail ] && exit 4; echo $raw ;;
     "get "*-hardwareContrast) echo $contrast ;;
     "get "*-redHardwareGain) echo $red ;;
     "get "*-greenHardwareGain) echo $green ;;
@@ -691,7 +713,7 @@ checking() {
     setup; profile "G9 Photo.icc"
     config "[photo]" "hdr = off" "refresh = 120" "profile = G9 Photo.icc" "rgb = 43 46 50" "black_level = 50 50 50" \
         "contrast = 50" "brightness = 24" "volume = 10" "local_dimming = off" "apps = Lightroom" \
-        "[work]" "brightness = 35" "apps = everything else" "[plain]"
+        "[work]" "brightness = 35" "apps = everything else" "[plain]" "[film]" "hdr = on" "brightness = 100"
     state "mode = $1" "by = auto" "change = 5"
     monitor
 }
@@ -728,6 +750,22 @@ check "brightness is the user's in the fallback mode (rc=$RC: $OUT)" [ "$RC" -eq
 checking plain; monitor bright=fail
 run check
 check "a setting the mode leaves out isn't read (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+checking film; monitor hdr=on bright=1.0 raw=80
+run check
+check "in an HDR mode the brightness is the monitor's own, read over DDC (rc=$RC: $OUT)" \
+    [ "$RC$OUT" == "4Brightness is 80, should be 100" ]
+checking film; monitor hdr=on bright=0.2 raw=100
+run check
+check "and BetterDisplay's value doesn't count there (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
+checking film; monitor hdr=on raw=fail
+run check
+check "a failed DDC read is a failure (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
+checking film; monitor hdr=on raw=101
+run check
+check "a DDC reading above 100 is a failure too (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
+checking photo; monitor raw=80
+run check
+check "an SDR mode doesn't read it over DDC (rc=$RC: $OUT)" [ "$RC" -eq 0 ]
 checking photo; monitor bright=fail
 run check
 check "a failed read is a failure, not a difference (rc=$RC)" [ "$RC" -eq 1 ]

@@ -58,7 +58,7 @@ betterdisplaycli get -identifiers
 | `rgb` | three numbers, 0–100 | monitor RGB gains |
 | `black_level` | three numbers, 0–100 | monitor RGB black levels |
 | `contrast` | 0–100 | monitor contrast |
-| `brightness` | 0–100 | monitor backlight, through BetterDisplay's hardware brightness, so its slider and your brightness keys start from it |
+| `brightness` | 0–100 | monitor backlight, through BetterDisplay's hardware brightness, so its slider and your brightness keys start from it. The monitor keeps a separate brightness for HDR, which BetterDisplay's control doesn't reach, so a mode with `hdr = on` also sets it over DDC |
 | `volume` | 0–100 | monitor volume (the headphone output) |
 | `local_dimming` | `off`, `auto`, `low`, `high` | needs the [`firmware/`](firmware/README.md) patch |
 
