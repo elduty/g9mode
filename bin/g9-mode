@@ -833,16 +833,23 @@ hw() { local v; v="$(bd get "-$1")" || return 1; pct "$v"; }
 # a number from 0 to 100.
 ddc_reading() { local v; v="$(bd get -ddc "-vcp=$1")" && level "$v" && printf '%s' "$v"; }
 
-# in_hdr [i]: succeed if mode <i> runs in HDR: its own hdr setting, or, for a
-# mode without one (or no mode), the display's HDR state now. In HDR,
-# BetterDisplay's brightness doesn't reach the monitor, which keeps its own.
-in_hdr() {
-    [[ -n "${1:-}" && -n "${MODE_HDR[$1]}" ]] && { [[ "${MODE_HDR[$1]}" == on ]]; return; }
-    [[ "$(bd get -hdr 2>/dev/null)" == on ]]
+# hdr_state [i]: print on or off for mode <i>: its own hdr setting, or, for a
+# mode without one (or no mode), the display's HDR state now; fail if that
+# can't be read. In HDR, BetterDisplay's brightness doesn't reach the monitor,
+# which keeps its own.
+hdr_state() {
+    if [[ -n "${1:-}" && -n "${MODE_HDR[$1]}" ]]; then printf '%s' "${MODE_HDR[$1]}"; return 0; fi
+    local v
+    v="$(bd get -hdr)" || return 1
+    case "$v" in on|off) printf '%s' "$v" ;; *) return 1 ;; esac
 }
 
-# brightness_now [i]: the monitor's brightness as mode <i> sees it, 0-100, or fail.
-brightness_now() { if in_hdr "${1:-}"; then ddc_reading 0x10; else reading hardwareBrightness; fi; }
+# brightness_now <i>: the monitor's brightness as mode <i> sees it, 0-100, or fail.
+brightness_now() {
+    local h
+    h="$(hdr_state "$1")" || return 1
+    if [[ "$h" == on ]]; then ddc_reading 0x10; else reading hardwareBrightness; fi
+}
 
 # apply_mode <i>: apply one mode in the fixed order and print the result. Sets
 # MON_OK to 0 if a monitor write failed, else 1; BRIGHT_OK likewise for the
@@ -909,8 +916,9 @@ apply_mode() {
         bd set "-hardwareContrast=${MODE_CONTRAST[i]}%" || { ok=0; hand+=("Contrast ${MODE_CONTRAST[i]}"); }
     fi
     if [[ -n "${MODE_BRIGHT[i]}" ]]; then
-        local bright_ok=1 hdr_bright=0
-        in_hdr "$i" && hdr_bright=1
+        local bright_ok=1 hdr_bright=0 h
+        # Not knowing whether it runs in HDR, the right write can't be told.
+        if h="$(hdr_state "$i")"; then [[ "$h" == on ]] && hdr_bright=1; else bright_ok=0; fi
         bd set "-hardwareBrightness=${MODE_BRIGHT[i]}%" || bright_ok=0
         # In HDR, BetterDisplay's write doesn't reach the monitor, which keeps
         # a brightness of its own for HDR: set that over DDC as well, so
@@ -954,7 +962,10 @@ switch_mode() {
         if [[ "$i" != "$FALLBACK" ]]; then
             keep="$ST_BRIGHT"
             if [[ "$ST_MODE" == "${MODE_NAME[FALLBACK]}" && -z "$keep" ]]; then
-                keep="$(brightness_now)" || keep=""
+                # Only an SDR value: in HDR the monitor has another brightness,
+                # which must not come back as the SDR one.
+                local h
+                h="$(hdr_state)" && [[ "$h" == off ]] && keep="$(reading hardwareBrightness)" || keep=""
             fi
         elif [[ -n "$auto" && -n "$ST_BRIGHT" ]]; then
             MODE_BRIGHT[i]="$ST_BRIGHT"

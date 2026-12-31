@@ -56,7 +56,7 @@ setup() {
     : > "$LOG"
     printf '#!/bin/sh\necho %s\n' "$os" > "$BIN/uname"
     # shellcheck disable=SC2016  # $* must reach the stub unexpanded
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n[ -n "$G9T_HANG" ] && case "$*" in *"$G9T_HANG"*) exec /bin/sleep 20;; esac\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; "get "*-hardwareBrightness) [ "$G9T_BRIGHT" = fail ] && exit 4; [ -n "$G9T_BRIGHT" ] && echo "$G9T_BRIGHT";; "get "*-hdr) echo "${G9T_HDR:-off}";; "get "*-vcp=0x10) echo "$G9T_RAW";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n[ -n "$G9T_HANG" ] && case "$*" in *"$G9T_HANG"*) exec /bin/sleep 20;; esac\ncase "$*" in *-identifiers*) [ "$1" = get ] && [ "%s" -eq 0 ] && cat "$G9T_IDENTIFIERS";; "get "*-hardwareBrightness) [ "$G9T_BRIGHT" = fail ] && exit 4; [ -n "$G9T_BRIGHT" ] && echo "$G9T_BRIGHT";; "get "*-hdr) [ "$G9T_HDR" = fail ] && exit 4; echo "${G9T_HDR:-off}";; "get "*-vcp=0x10) echo "$G9T_RAW";; esac\ncase "$*" in *-vcp=0xE7*) exit %s;; *-ddc*|*ardware*|*-volume*) exit %s;; esac\nexit %s\n' "$LOG" "$rc" "$ld_rc" "$ddc_rc" "$rc" > "$BIN/betterdisplaycli"
     # defaults reads $G9T_DEFAULTS (key=value lines); the display has tag 3 and
     # both BetterDisplay brightness settings off unless a case says otherwise.
     export G9T_DEFAULTS="$ROOT/defaults.txt" G9T_IDENTIFIERS="$ROOT/identifiers.txt"
@@ -370,6 +370,9 @@ expect_log "a mode without hdr, run while HDR is on, sets the HDR brightness ove
     "get -name=$D -hdr" \
     "set -name=$D -hardwareBrightness=15%" \
     "set -name=$D -ddc -vcp=0x10 -value=15" "get -identifiers"
+setup; G9T_HDR=fail; config "[nb]" "brightness = 15"
+run nb
+check "a mode without hdr: when the HDR state can't be read, brightness is to set by hand ($OUT)" has "$OUT" "set Brightness 15 by hand"
 setup; config "[sb]" "hdr = off" "brightness = 30"
 run sb
 expect_log "an SDR mode sets its brightness through BetterDisplay only" \
@@ -634,7 +637,10 @@ state_is "after a return nothing is remembered" "mode = work" "by = auto" "chang
 
 setup; auto_modes; state "mode = work" "by = auto" "change = 4"; G9T_BRIGHT=0.22; G9T_HDR=on; G9T_RAW=60
 run --auto 4 photo
-state_is "leaving the fallback while HDR is on remembers the monitor's HDR brightness" "mode = photo" "by = auto" "change = 5" "brightness = 60"
+state_is "leaving the fallback while HDR is on remembers nothing: an HDR value isn't an SDR one" "mode = photo" "by = auto" "change = 5"
+setup; auto_modes; state "mode = work" "by = auto" "change = 4"; G9T_BRIGHT=0.22; G9T_HDR=fail
+run --auto 4 photo
+state_is "nor when the HDR state can't be read" "mode = photo" "by = auto" "change = 5"
 
 setup; auto_modes; state "mode = work" "by = hand" "change = 4"; G9T_BRIGHT=0.22
 run photo
@@ -707,7 +713,7 @@ monitor() {
 printf '%s\\n' "\$*" >> "$LOG"
 case "\$*" in
     *-identifiers*) cat "\$G9T_IDENTIFIERS" ;;
-    "get "*-hdr) echo $hdr ;;
+    "get "*-hdr) [ "$hdr" = fail ] && exit 4; echo $hdr ;;
     "get "*-refreshRate) echo $rate ;;
     "get "*-colorProfileURL) echo "$profile" ;;
     "get "*-hardwareBrightness) [ "$bright" = fail ] && exit 4; echo $bright ;;
@@ -782,6 +788,9 @@ checking dim; monitor hdr=on bright=0.5 raw=40
 run check
 check "a mode without hdr, while HDR is on, reads it over DDC too (rc=$RC: $OUT)" \
     [ "$RC$OUT" == "4Brightness is 40, should be 50" ]
+checking dim; monitor hdr=fail bright=0.5
+run check
+check "a mode without hdr: an unreadable HDR state is a failure (rc=$RC: $OUT)" [ "$RC" -eq 1 ]
 checking photo; monitor bright=fail
 run check
 check "a failed read is a failure, not a difference (rc=$RC)" [ "$RC" -eq 1 ]
