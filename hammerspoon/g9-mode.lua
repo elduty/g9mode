@@ -25,6 +25,7 @@ M.state_file = xdg("XDG_STATE_HOME", "/.local/state") .. "/g9-mode/state"
 M.lock_file = xdg("XDG_STATE_HOME", "/.local/state") .. "/g9-mode/lock"
 M.display_file = xdg("XDG_CONFIG_HOME", "/.config") .. "/g9-mode/display"
 M.plex_log = HOME .. "/Library/Logs/Plex/Plex.log"
+M.osascript = "/usr/bin/osascript"
 local MODIFIERS = { ctrl = true, alt = true, shift = true, cmd = true }
 M.timeout = 5
 -- Seconds the front app must stay the same before a switch, and seconds a
@@ -33,6 +34,8 @@ M.delay = 2
 M.switch_timeout = 60
 -- How often Plex's log is read while Plex is full screen in front.
 M.film_every = 2
+-- Seconds Safari may take to answer.
+M.safari_timeout = 5
 -- How often a check is put off for a switch started in a terminal. After that
 -- the script decides; it can tell a lock that was left behind.
 M.lock_waits = 5
@@ -235,32 +238,61 @@ function M.safari_cause(text)
   return text
 end
 
--- read_safari(): what full screen in Safari's front tab shows: "none", "sdr" or
--- "hdr". A missed answer ("unknown", or a call that failed) keeps the last one
--- of this full-screen session; with none yet, "unknown" is an SDR video and a
--- failure says nothing, so "none". A failure is shown once per load.
-local function read_safari()
-  local page = auto.page
-  local ok, answer, raw = hs.osascript.javascript(safari_call())
+local schedule
+
+-- take_safari(ok, answer, text): one answer from Safari's front tab. A missed
+-- answer ("unknown", or a call that failed) keeps the last one of this
+-- full-screen session; with none yet, "unknown" is an SDR video and a failure
+-- says nothing, so "none". A failure is shown once per load. When what Safari
+-- shows changes, a check is due.
+local function take_safari(ok, answer, text)
+  local page, now = auto.page, nil
   if ok and (answer == "none" or answer == "sdr" or answer == "hdr") then
     page.last = answer ~= "none" and answer or nil
-    return answer
+    now = answer
   elseif ok and answer == "unknown" then
-    return page.last or "sdr"
-  end
-  if not page.warned then
-    page.warned = true
-    local parts = {}
-    if type(raw) == "table" then
-      for _, v in pairs(raw) do
-        if type(v) == "string" or type(v) == "number" then table.insert(parts, tostring(v)) end
-      end
-      table.sort(parts)
+    now = page.last or "sdr"
+  else
+    if not page.warned then
+      page.warned = true
+      local why = ok and ("unexpected answer: " .. tostring(answer)) or (text ~= "" and text or "no answer")
+      hs.alert.show("g9-mode: can't read Safari: " .. M.safari_cause(why), 8)
     end
-    local text = #parts > 0 and table.concat(parts, " ") or tostring(answer or "no answer")
-    hs.alert.show("g9-mode: can't read Safari: " .. M.safari_cause(text), 8)
+    now = page.last or "none"
   end
-  return page.last or "none"
+  if now ~= (page.answer or "none") then
+    page.answer = now
+    schedule(false)
+  end
+end
+
+-- ask_safari(): ask Safari's front tab in the background, so a busy Safari
+-- never blocks Hammerspoon. One call at a time; one that takes longer than
+-- M.safari_timeout seconds is stopped and counts as no answer. An answer that
+-- comes after its full-screen session ended doesn't count.
+local function ask_safari()
+  local page = auto.page
+  if page.task then return end
+  local session, task, timer = page.session, nil, nil
+  local function done()
+    if page.task ~= task then return false end
+    page.task = nil
+    if timer then timer:stop() end
+    return page.session == session
+  end
+  task = hs.task.new(M.osascript, function(code, out, err)
+    if done() then
+      take_safari(code == 0, ((out or ""):gsub("^%s+", ""):gsub("%s+$", "")), ((err or ""):gsub("%s+$", "")))
+    end
+  end, { "-l", "JavaScript", "-e", safari_call() })
+  if not task then return end
+  page.task = task
+  timer = hs.timer.doAfter(M.safari_timeout, function()
+    timer = nil
+    done()
+    task:terminate()
+  end)
+  if not task:start() and done() then take_safari(false, nil, "could not start " .. M.osascript) end
 end
 
 -- What is in front while the screen is locked. Not something to switch for.
@@ -286,12 +318,14 @@ local function front()
   local hdr_rule = full and find_rule(auto.modes, found, false, true, false)
   if safari and full and (hdr_rule or find_rule(auto.modes, found, false, false, true)) then
     found.reader = "safari"
-    local answer = read_safari()
+    local answer = auto.page.answer or "none"
     found.video, found.hdr = answer ~= "none", answer == "hdr"
+    ask_safari()
     return found
   end
   -- The full-screen session in Safari is over.
-  auto.page.last = nil
+  local page = auto.page
+  page.answer, page.last, page.session = nil, nil, page.session + 1
   if hdr_rule and not safari then
     found.reader, found.pid = "plex", app:pid()
     found.hdr = read_film(found.pid)
@@ -309,7 +343,7 @@ local check
 
 -- schedule(forced): check the rules once nothing has changed for M.delay
 -- seconds. A forced check runs even if the same app is still in front.
-local function schedule(forced)
+function schedule(forced)
   auto.forced = auto.forced or forced
   if auto.timer then auto.timer:stop() end
   auto.timer = hs.timer.doAfter(M.delay, function()
@@ -331,14 +365,7 @@ local function watch_reader(app)
       if read_film(pid) ~= was then schedule(false) end
     end)
   elseif app.reader == "safari" then
-    local seen = app.hdr and "hdr" or app.video and "sdr" or "none"
-    auto.reader = hs.timer.doEvery(M.film_every, function()
-      local now = read_safari()
-      if now ~= seen then
-        seen = now
-        schedule(false)
-      end
-    end)
+    auto.reader = hs.timer.doEvery(M.film_every, ask_safari)
   end
 end
 
@@ -465,7 +492,7 @@ function M.start(modes)
   if not any then return end
   auto = { modes = modes, running = 0, pending = false, forced = false, failing = false, waits = 0 }
   auto.film = { hdr = false, pos = 0 }
-  auto.page = { warned = false }
+  auto.page = { warned = false, session = 0 }
   auto.display = (M.read(M.display_file) or ""):match("^[^\r\n]*")
   function auto.g9_there()
     for _, screen in ipairs(hs.screen.allScreens()) do
