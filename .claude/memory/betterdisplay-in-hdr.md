@@ -1,6 +1,6 @@
 ---
 name: betterdisplay-in-hdr
-description: In HDR, BetterDisplay's hardware controls don't reach the G95NA, which keeps its own HDR brightness; Local Dimming is one setting for SDR and HDR
+description: In HDR, BetterDisplay's hardware brightness doesn't reach the G95NA, which keeps its own HDR brightness (other controls untested); Local Dimming is one setting for SDR and HDR
 metadata:
   type: project
 ---
